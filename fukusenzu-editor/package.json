@@ -1,0 +1,26 @@
+{
+  "name": "fukusenzu-editor",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "第二種電気工事士 技能試験向けの複線図エディタ。AI 変換と添削は claude CLI（claude -p）を使う",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

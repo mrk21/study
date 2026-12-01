@@ -1,0 +1,461 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Doc, WireColor, WireSize } from './model/types.ts';
+import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, emptyDoc } from './model/types.ts';
+import { checkDoc } from './model/check.ts';
+import type { AiReview } from './model/aiFormat.ts';
+import { sampleNo1 } from './model/sample.ts';
+import type { Selection, Tool } from './editor/editorTypes.ts';
+import { Canvas } from './editor/Canvas.tsx';
+import { contentBounds, deleteSelection, rotateDevice } from './editor/docOps.ts';
+import { WIRE_STYLE } from './editor/symbols.tsx';
+import { Palette } from './ui/Palette.tsx';
+import { PropertyPanel } from './ui/PropertyPanel.tsx';
+import { CheckPanel } from './ui/CheckPanel.tsx';
+import { ReviewPanel } from './ui/ReviewPanel.tsx';
+import { ProblemPanel } from './ui/ProblemPanel.tsx';
+import { ConvertDialog } from './ui/ConvertDialog.tsx';
+import type { AiSettings, ProgressEvent } from './api.ts';
+import { healthApi, reviewApi } from './api.ts';
+
+const DOC_KEY = 'fukusenzu-editor:doc';
+const SETTINGS_KEY = 'fukusenzu-editor:settings';
+
+function normalizeDoc(raw: unknown): Doc | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Partial<Doc>;
+  if (!Array.isArray(d.devices) || !Array.isArray(d.wires)) return null;
+  const base = emptyDoc();
+  return {
+    ...base,
+    ...d,
+    version: 1,
+    boxes: d.boxes ?? [],
+    joints: d.joints ?? [],
+    cables: d.cables ?? [],
+    regions: d.regions ?? [],
+    reference: d.reference ?? [],
+    conditions: d.conditions ?? '',
+  } as Doc;
+}
+
+function loadInitial(): Doc {
+  try {
+    const s = localStorage.getItem(DOC_KEY);
+    if (s) {
+      const d = normalizeDoc(JSON.parse(s));
+      if (d) return d;
+    }
+  } catch {
+    /* 保存がない、読めない */
+  }
+  return sampleNo1();
+}
+
+function loadSettings(): AiSettings {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
+    return { model: String(s.model ?? ''), effort: String(s.effort ?? '') };
+  } catch {
+    return { model: '', effort: '' };
+  }
+}
+
+function download(name: string, type: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, '_') || 'fukusenzu';
+
+type Tab = 'props' | 'check' | 'review' | 'problem';
+
+export function App() {
+  const [hist, setHist] = useState(() => ({ past: [] as Doc[], present: loadInitial(), future: [] as Doc[] }));
+  const doc = hist.present;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const dragSnap = useRef<Doc | null>(null);
+
+  const [selection, setSelection] = useState<Selection>(null);
+  const [tool, setTool] = useState<Tool>({ mode: 'select' });
+  const [wireColor, setWireColor] = useState<WireColor>('black');
+  const [wireSize, setWireSize] = useState<WireSize>('1.6');
+  const [highlights, setHighlights] = useState<Set<string>>(new Set());
+  const [showColorLabels, setShowColorLabels] = useState(false);
+  const [fitSignal, setFitSignal] = useState(0);
+  const [tab, setTab] = useState<Tab>('check');
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [settings, setSettings] = useState<AiSettings>(loadSettings);
+  const [health, setHealth] = useState<{ ok: boolean; version?: string; error?: string; apiKeyIgnored?: boolean } | null>(null);
+  const [notice, setNotice] = useState('');
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const [review, setReview] = useState<(AiReview & { costUsd?: number; model?: string }) | null>(null);
+  const [reviewRunning, setReviewRunning] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState('');
+  const [reviewProgress, setReviewProgress] = useState<ProgressEvent | null>(null);
+  const [reviewError, setReviewError] = useState('');
+  const reviewAc = useRef<AbortController | null>(null);
+
+  const commit = useCallback((next: Doc) => {
+    setHist((h) => (next === h.present ? h : { past: [...h.past.slice(-199), h.present], present: next, future: [] }));
+  }, []);
+  const replace = useCallback((next: Doc) => setHist((h) => ({ ...h, present: next })), []);
+  const dragStart = useCallback(() => {
+    dragSnap.current = docRef.current;
+  }, []);
+  const dragEnd = useCallback(() => {
+    const snap = dragSnap.current;
+    dragSnap.current = null;
+    setHist((h) => (!snap || snap === h.present ? h : { past: [...h.past.slice(-199), snap], present: h.present, future: [] }));
+  }, []);
+  const undo = useCallback(() => {
+    setHist((h) => (h.past.length === 0 ? h : { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] }));
+  }, []);
+  const redo = useCallback(() => {
+    setHist((h) => (h.future.length === 0 ? h : { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) }));
+  }, []);
+
+  const report = useMemo(() => checkDoc(doc), [doc]);
+
+  // 自動保存（参考ファイルが大きくて入らないときは、それを除いて保存する）
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(DOC_KEY, JSON.stringify(doc));
+        setNotice('');
+      } catch {
+        try {
+          localStorage.setItem(DOC_KEY, JSON.stringify({ ...doc, reference: [] }));
+          setNotice('問題のファイルが大きいので、ブラウザへの自動保存からは外しました。「保存」で JSON に書き出すと残ります。');
+        } catch {
+          setNotice('ブラウザに自動保存できませんでした。');
+        }
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [doc]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* 保存できなくても動く */
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    healthApi().then(setHealth);
+  }, []);
+
+  // 選んでいたものが消えたら選択を外す
+  useEffect(() => {
+    if (!selection) return;
+    const lists = { device: doc.devices, box: doc.boxes, joint: doc.joints, wire: doc.wires, region: doc.regions };
+    if (!lists[selection.type].some((x) => x.id === selection.id)) setSelection(null);
+  }, [doc, selection]);
+
+  const deleteSelected = useCallback(() => {
+    if (!selection) return;
+    commit(deleteSelection(docRef.current, selection));
+    setSelection(null);
+  }, [selection, commit]);
+
+  const rotateSelected = useCallback(() => {
+    if (selection?.type === 'device') commit(rotateDevice(docRef.current, selection.id));
+  }, [selection, commit]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+      } else if (mod) {
+        return;
+      } else if (e.key === 'Delete' || (e.key === 'Backspace' && tool.mode !== 'wire')) {
+        e.preventDefault();
+        deleteSelected();
+      } else if (e.key === 'v' || e.key === 'V') {
+        setTool({ mode: 'select' });
+      } else if (e.key === 'w' || e.key === 'W') {
+        setTool({ mode: 'wire' });
+      } else if (e.key === 'r' || e.key === 'R') {
+        rotateSelected();
+      } else if (e.key >= '1' && e.key <= '5') {
+        setWireColor(WIRE_COLORS[Number(e.key) - 1]);
+      } else if (e.key === 'Escape') {
+        if (tool.mode === 'place') setTool({ mode: 'select' });
+        setHighlights(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tool, undo, redo, deleteSelected, rotateSelected]);
+
+  const focus = (targets: string[]) => {
+    setHighlights(new Set(targets));
+  };
+
+  const runReview = async () => {
+    setReviewRunning(true);
+    setReviewError('');
+    setReviewProgress(null);
+    setReviewStatus('');
+    const ac = new AbortController();
+    reviewAc.current = ac;
+    try {
+      const done = await reviewApi(
+        docRef.current,
+        settings,
+        (e) => {
+          if (e.type === 'status') setReviewStatus(e.message);
+          else setReviewProgress(e);
+        },
+        ac.signal,
+      );
+      setReview({ ...done.review, costUsd: done.costUsd, model: done.model });
+    } catch (e) {
+      setReviewError(ac.signal.aborted ? '中止しました。' : (e as Error).message);
+    } finally {
+      setReviewRunning(false);
+      reviewAc.current = null;
+    }
+  };
+
+  const exportSvg = () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.querySelectorAll('.ui').forEach((el) => el.remove());
+    const b = contentBounds(doc);
+    const pad = 30;
+    clone.setAttribute('viewBox', `${b.x - pad} ${b.y - pad} ${b.w + pad * 2} ${b.h + pad * 2}`);
+    clone.setAttribute('width', String(Math.round(b.w + pad * 2)));
+    clone.setAttribute('height', String(Math.round(b.h + pad * 2)));
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bg.setAttribute('x', String(b.x - pad));
+    bg.setAttribute('y', String(b.y - pad));
+    bg.setAttribute('width', String(b.w + pad * 2));
+    bg.setAttribute('height', String(b.h + pad * 2));
+    bg.setAttribute('fill', '#ffffff');
+    clone.insertBefore(bg, clone.firstChild);
+    download(`${safeName(doc.title)}.svg`, 'image/svg+xml', new XMLSerializer().serializeToString(clone));
+  };
+
+  const openFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const d = normalizeDoc(JSON.parse(await file.text()));
+      if (!d) throw new Error('複線図エディタの JSON ではありません。');
+      commit(d);
+      setSelection(null);
+      setFitSignal((n) => n + 1);
+    } catch (e) {
+      alert((e as Error).message);
+    }
+  };
+
+  const errors = report.issues.filter((i) => i.level === 'error').length;
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'props', label: 'プロパティ' },
+    { id: 'check', label: `回路チェック${errors ? `（${errors}）` : ''}` },
+    { id: 'review', label: 'AI 添削' },
+    { id: 'problem', label: `問題${doc.reference.length ? `（${doc.reference.length}）` : ''}` },
+  ];
+
+  return (
+    <div className="app">
+      <header className="toolbar">
+        <input className="title" value={doc.title} onChange={(e) => replace({ ...doc, title: e.target.value })} />
+        <div className="group">
+          <button
+            type="button"
+            onClick={() => {
+              if (confirm('新しい複線図にしますか？（Ctrl+Z で戻せます）')) {
+                commit(emptyDoc());
+                setSelection(null);
+                setReview(null);
+              }
+            }}
+          >
+            新規
+          </button>
+          <button type="button" onClick={() => fileRef.current?.click()}>
+            開く
+          </button>
+          <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => openFile(e.target.files?.[0])} />
+          <button type="button" onClick={() => download(`${safeName(doc.title)}.fukusenzu.json`, 'application/json', JSON.stringify(doc, null, 2))}>
+            保存
+          </button>
+          <button type="button" onClick={exportSvg}>
+            SVG
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              commit(sampleNo1());
+              setSelection(null);
+              setFitSignal((n) => n + 1);
+            }}
+          >
+            サンプル
+          </button>
+        </div>
+        <div className="group">
+          <button type="button" onClick={undo} disabled={hist.past.length === 0} title="Ctrl+Z">
+            ↶
+          </button>
+          <button type="button" onClick={redo} disabled={hist.future.length === 0} title="Ctrl+Y">
+            ↷
+          </button>
+        </div>
+        <div className="group">
+          <button type="button" className={tool.mode === 'select' ? 'active' : ''} onClick={() => setTool({ mode: 'select' })} title="V">
+            選択
+          </button>
+          <button type="button" className={tool.mode === 'wire' ? 'active' : ''} onClick={() => setTool({ mode: 'wire' })} title="W">
+            配線
+          </button>
+          {WIRE_COLORS.map((c, i) => (
+            <button
+              key={c}
+              type="button"
+              className={`swatch ${wireColor === c ? 'active' : ''}`}
+              title={`${COLOR_NAMES[c]}（${i + 1}）`}
+              onClick={() => setWireColor(c)}
+            >
+              <span style={{ background: WIRE_STYLE[c].stroke, borderColor: WIRE_STYLE[c].outline ?? WIRE_STYLE[c].stroke }} />
+              {COLOR_NAMES[c].slice(0, 2)}
+            </button>
+          ))}
+          <select value={wireSize} onChange={(e) => setWireSize(e.target.value as WireSize)} title="電線の太さ">
+            {WIRE_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {s}mm
+              </option>
+            ))}
+          </select>
+          <label className="check small">
+            <input type="checkbox" checked={showColorLabels} onChange={(e) => setShowColorLabels(e.target.checked)} />
+            色の文字
+          </label>
+        </div>
+        <div className="group">
+          <button type="button" className="primary" onClick={() => setConvertOpen(true)}>
+            単線図から変換（AI）
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setTab('review');
+              runReview();
+            }}
+            disabled={reviewRunning}
+          >
+            添削（AI）
+          </button>
+          <select value={settings.model} onChange={(e) => setSettings({ ...settings, model: e.target.value })} title="claude -p のモデル">
+            <option value="">モデル：既定</option>
+            <option value="opus">opus</option>
+            <option value="sonnet">sonnet</option>
+            <option value="fable">fable</option>
+            <option value="haiku">haiku</option>
+          </select>
+          <select value={settings.effort} onChange={(e) => setSettings({ ...settings, effort: e.target.value })} title="effort">
+            <option value="">effort：既定</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+          <span className={`health ${health?.ok ? 'ok' : health ? 'ng' : ''}`} title={health?.error ?? (health?.apiKeyIgnored ? 'ANTHROPIC_API_KEY は使わず、サブスクリプションで動かします' : '')}>
+            {health ? (health.ok ? `● ${health.version}` : '● claude が使えません') : '…'}
+          </span>
+        </div>
+      </header>
+      {notice && <div className="notice">{notice}</div>}
+      <main className="main">
+        <Palette
+          tool={tool}
+          onPick={(item) => {
+            setTool({ mode: 'place', item });
+          }}
+        />
+        <Canvas
+          doc={doc}
+          selection={selection}
+          tool={tool}
+          wireColor={wireColor}
+          wireSize={wireSize}
+          highlights={highlights}
+          showColorLabels={showColorLabels}
+          fitSignal={fitSignal}
+          svgRef={svgRef}
+          onSelect={(s) => {
+            setSelection(s);
+            if (s) setTab('props');
+          }}
+          onCommit={commit}
+          onReplace={replace}
+          onDragStart={dragStart}
+          onDragEnd={dragEnd}
+          onToolDone={() => setTool({ mode: 'select' })}
+        />
+        <aside className="side">
+          <nav className="tabs">
+            {tabs.map((t) => (
+              <button key={t.id} type="button" className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </nav>
+          {tab === 'props' && <PropertyPanel doc={doc} selection={selection} onCommit={commit} onDelete={deleteSelected} onRotate={rotateSelected} />}
+          {tab === 'check' && <CheckPanel report={report} onFocus={focus} />}
+          {tab === 'review' && (
+            <ReviewPanel
+              review={review}
+              running={reviewRunning}
+              status={reviewStatus}
+              progress={reviewProgress}
+              error={reviewError}
+              hasReference={doc.reference.length > 0}
+              onRun={runReview}
+              onCancel={() => reviewAc.current?.abort()}
+              onFocus={focus}
+            />
+          )}
+          {tab === 'problem' && <ProblemPanel doc={doc} onCommit={commit} onReplace={replace} />}
+        </aside>
+      </main>
+      {convertOpen && (
+        <ConvertDialog
+          doc={doc}
+          settings={settings}
+          onLoaded={(d) => {
+            commit(d);
+            setSelection(null);
+            setReview(null);
+            setFitSignal((n) => n + 1);
+            setTab('check');
+          }}
+          onClose={() => setConvertOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

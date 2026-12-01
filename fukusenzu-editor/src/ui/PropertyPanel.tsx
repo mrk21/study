@@ -1,0 +1,293 @@
+import type { Doc, JoinMethod, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
+import { DEVICE_DEFS, terminalDefs } from '../model/devices.ts';
+import { describeSizes } from '../model/sleeve.ts';
+import { endpointName } from '../model/check.ts';
+import type { Selection } from '../editor/editorTypes.ts';
+import { orthogonalize, recommendFor, updateItem, wiresAtJoint } from '../editor/docOps.ts';
+
+interface Props {
+  doc: Doc;
+  selection: Selection;
+  onCommit(doc: Doc): void;
+  onDelete(): void;
+  onRotate(): void;
+}
+
+export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: Props) {
+  if (!selection) {
+    return (
+      <div className="panel-body">
+        <p className="muted">器具・ボックス・接続点・電線をクリックすると、ここで設定を変えられます。</p>
+        <h4>操作</h4>
+        <ul className="help">
+          <li>左の一覧から器具を選び、キャンバスをクリックして置く</li>
+          <li>「配線」（W）：端子 → 端子・接続点の順にクリック。ボックスの中の空きをクリックすると接続点を作る</li>
+          <li>電線の色：1 黒、2 白、3 赤、4 緑、5 色問わず</li>
+          <li>R：器具を回転、Delete：削除、Ctrl+Z / Ctrl+Y：元に戻す / やり直す</li>
+          <li>電線をダブルクリックで折れ点を追加、折れ点をダブルクリックで削除</li>
+          <li>ホイールで拡大縮小、空いたところをドラッグでスクロール</li>
+        </ul>
+      </div>
+    );
+  }
+
+  if (selection.type === 'device') {
+    const d = doc.devices.find((x) => x.id === selection.id);
+    if (!d) return null;
+    const def = DEVICE_DEFS[d.kind];
+    const groups = [...new Set(doc.devices.map((x) => x.group).filter(Boolean) as string[])];
+    const set = (patch: Partial<typeof d>) => onCommit(updateItem(doc, 'devices', d.id, patch));
+    return (
+      <div className="panel-body">
+        <h4>{def.name}</h4>
+        <p className="muted small">{def.desc}</p>
+        <label>
+          記号（イ、ロ…）
+          <input value={d.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：イ" />
+        </label>
+        {(def.category === 'スイッチ' || def.category === 'コンセント') && (
+          <label>
+            スイッチボックス（同じ取付枠なら同じ名前）
+            <input list="groups" value={d.group ?? ''} onChange={(e) => set({ group: e.target.value || undefined })} placeholder="例：S1" />
+            <datalist id="groups">
+              {groups.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+          </label>
+        )}
+        {d.kind === 'pilot' && (
+          <label>
+            点灯方式
+            <select value={d.plMode ?? ''} onChange={(e) => set({ plMode: (e.target.value || undefined) as PilotMode | undefined })}>
+              <option value="">指定なし</option>
+              <option value="always">常時点灯</option>
+              <option value="same">同時点滅</option>
+              <option value="opposite">異時点滅</option>
+            </select>
+          </label>
+        )}
+        {d.kind === 'block' && (
+          <label>
+            端子名（カンマ区切り）
+            <input
+              value={(d.terminals ?? []).join(',')}
+              onChange={(e) =>
+                set({
+                  terminals: e.target.value
+                    .split(/[,、]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+            />
+          </label>
+        )}
+        <label>
+          向き
+          <select value={d.rotation} onChange={(e) => set({ rotation: Number(e.target.value) as Rotation })}>
+            <option value={0}>0°</option>
+            <option value={90}>90°</option>
+            <option value={180}>180°</option>
+            <option value={270}>270°</option>
+          </select>
+        </label>
+        <p className="muted small">端子：{terminalDefs(d).map((t) => t.id).join('、')}</p>
+        <div className="row">
+          <button type="button" onClick={onRotate}>
+            回転（R）
+          </button>
+          <button type="button" className="danger" onClick={onDelete}>
+            削除
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (selection.type === 'box') {
+    const b = doc.boxes.find((x) => x.id === selection.id);
+    if (!b) return null;
+    const set = (patch: Partial<typeof b>) => onCommit(updateItem(doc, 'boxes', b.id, patch));
+    const setMethod = (method: JoinMethod) =>
+      onCommit({
+        ...updateItem(doc, 'boxes', b.id, { method }),
+        joints: doc.joints.map((j) => (j.box === b.id ? { ...j, method } : j)),
+      });
+    return (
+      <div className="panel-body">
+        <h4>{b.kind === 'joint' ? 'ジョイントボックス' : 'アウトレットボックス'}</h4>
+        <label>
+          名前
+          <input value={b.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：A" />
+        </label>
+        <label>
+          接続方法（施工条件）
+          <select value={b.method} onChange={(e) => setMethod(e.target.value as JoinMethod)}>
+            <option value="sleeve">リングスリーブ</option>
+            <option value="connector">差込形コネクタ</option>
+          </select>
+        </label>
+        <label>
+          形
+          <select value={b.kind} onChange={(e) => set({ kind: e.target.value as 'joint' | 'outlet' })}>
+            <option value="joint">丸（ジョイントボックス）</option>
+            <option value="outlet">四角（アウトレットボックス）</option>
+          </select>
+        </label>
+        <label>
+          大きさ
+          <input type="range" min={35} max={140} step={5} value={b.size} onChange={(e) => set({ size: Number(e.target.value) })} />
+        </label>
+        <p className="muted small">中の接続点：{doc.joints.filter((j) => j.box === b.id).length} 個</p>
+        <button type="button" className="danger" onClick={onDelete}>
+          削除（中の接続点と電線も）
+        </button>
+      </div>
+    );
+  }
+
+  if (selection.type === 'joint') {
+    const j = doc.joints.find((x) => x.id === selection.id);
+    if (!j) return null;
+    const wires = wiresAtJoint(doc, j.id);
+    const rec = recommendFor(doc, j.id);
+    const set = (patch: Partial<typeof j>) => onCommit(updateItem(doc, 'joints', j.id, patch));
+    return (
+      <div className="panel-body">
+        <h4>接続点</h4>
+        <p className="small">
+          電線 {wires.length} 本（{describeSizes(wires.map((w) => w.size)) || 'なし'}）
+        </p>
+        <label>
+          接続材
+          <select value={j.method} onChange={(e) => set({ method: e.target.value as JoinMethod })}>
+            <option value="sleeve">リングスリーブ</option>
+            <option value="connector">差込形コネクタ</option>
+          </select>
+        </label>
+        {j.method === 'sleeve' ? (
+          <>
+            <div className="row">
+              <label>
+                スリーブ
+                <select value={j.sleeve ?? ''} onChange={(e) => set({ sleeve: (e.target.value || undefined) as SleeveSize | undefined })}>
+                  <option value="">未指定</option>
+                  <option value="小">小</option>
+                  <option value="中">中</option>
+                  <option value="大">大</option>
+                </select>
+              </label>
+              <label>
+                刻印
+                <select value={j.mark ?? ''} onChange={(e) => set({ mark: (e.target.value || undefined) as SleeveMark | undefined })}>
+                  <option value="">未指定</option>
+                  <option value="○">○</option>
+                  <option value="小">小</option>
+                  <option value="中">中</option>
+                  <option value="大">大</option>
+                </select>
+              </label>
+            </div>
+            {rec && (
+              <button type="button" onClick={() => set({ sleeve: rec.sleeve, mark: rec.mark })}>
+                表のとおりにする（答えが出ます）
+              </button>
+            )}
+          </>
+        ) : (
+          <p className="small">差込形コネクタ：{wires.length} 本用</p>
+        )}
+        <h5>つながっている電線</h5>
+        <ul className="small">
+          {wires.map((w) => {
+            const other = 'joint' in w.a && w.a.joint === j.id ? w.b : w.a;
+            return (
+              <li key={w.id}>
+                {COLOR_NAMES[w.color]} {w.size}mm → {endpointName(doc, other)}
+              </li>
+            );
+          })}
+        </ul>
+        <button type="button" className="danger" onClick={onDelete}>
+          削除（つながる電線も）
+        </button>
+      </div>
+    );
+  }
+
+  if (selection.type === 'wire') {
+    const w = doc.wires.find((x) => x.id === selection.id);
+    if (!w) return null;
+    const set = (patch: Partial<typeof w>) => onCommit(updateItem(doc, 'wires', w.id, patch));
+    return (
+      <div className="panel-body">
+        <h4>電線</h4>
+        <p className="small">
+          {endpointName(doc, w.a)} → {endpointName(doc, w.b)}
+        </p>
+        <label>
+          色
+          <select value={w.color} onChange={(e) => set({ color: e.target.value as WireColor })}>
+            {WIRE_COLORS.map((c) => (
+              <option key={c} value={c}>
+                {COLOR_NAMES[c]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          太さ
+          <select value={w.size} onChange={(e) => set({ size: e.target.value as WireSize })}>
+            {WIRE_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {s} mm
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="row">
+          <button type="button" onClick={() => onCommit(orthogonalize(doc, w.id))}>
+            L 字に整える
+          </button>
+          <button type="button" onClick={() => set({ points: [] })}>
+            まっすぐ
+          </button>
+        </div>
+        <button type="button" onClick={() => set({ a: w.b, b: w.a, points: [...w.points].reverse() })}>
+          向きを入れ替える
+        </button>
+        <button type="button" className="danger" onClick={onDelete}>
+          削除
+        </button>
+      </div>
+    );
+  }
+
+  const r = doc.regions.find((x) => x.id === selection.id);
+  if (!r) return null;
+  const set = (patch: Partial<typeof r>) => onCommit(updateItem(doc, 'regions', r.id, patch));
+  return (
+    <div className="panel-body">
+      <h4>破線の枠</h4>
+      <label>
+        文字
+        <input value={r.label} onChange={(e) => set({ label: e.target.value })} />
+      </label>
+      <div className="row">
+        <label>
+          幅
+          <input type="number" step={10} value={r.w} onChange={(e) => set({ w: Math.max(20, Number(e.target.value)) })} />
+        </label>
+        <label>
+          高さ
+          <input type="number" step={10} value={r.h} onChange={(e) => set({ h: Math.max(20, Number(e.target.value)) })} />
+        </label>
+      </div>
+      <button type="button" className="danger" onClick={onDelete}>
+        削除
+      </button>
+    </div>
+  );
+}

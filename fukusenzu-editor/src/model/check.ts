@@ -1,0 +1,740 @@
+// AI を使わない回路チェック。
+// 1. 電線と接続点でつながった端子の組（静的なネット）を求め、色、極性、接続材を調べる。
+// 2. スイッチの入切をすべての組み合わせで切り替えて、各ノードの電圧を解き、
+//    どのランプ類が点くか、短絡しないかを調べる（シミュレーション）。
+// 3. 単線図のケーブル（区間と心線数）と、複線図の電線の本数・色を比べる。
+
+import type { Device, Doc, Endpoint, Joint, Wire, WireColor, WireSize } from './types.ts';
+import { COLOR_NAMES, epKey, isJointEp } from './types.ts';
+import type { SimSpec, SwitchState } from './devices.ts';
+import { DEVICE_DEFS, hasTerminal, terminalDefs } from './devices.ts';
+import { describeSizes, recommendSleeve } from './sleeve.ts';
+
+export type IssueLevel = 'error' | 'warning' | 'info';
+
+export interface Issue {
+  level: IssueLevel;
+  code: string;
+  message: string;
+  /** 関係する器具、電線、接続点、ボックスの id */
+  targets: string[];
+}
+
+export interface SimColumn {
+  key: string;
+  label: string;
+  kind: 'lamp' | 'pilot' | 'indicator' | 'outlet' | 'supply';
+}
+
+export interface SimRow {
+  /** スイッチごとの状態の名前 */
+  states: string[];
+  short: boolean;
+  /** 列ごとの点灯（電圧がかかっているか）。短絡した行は空 */
+  values: Record<string, boolean>;
+}
+
+export interface CheckReport {
+  issues: Issue[];
+  switches: { id: string; label: string }[];
+  columns: SimColumn[];
+  rows: SimRow[];
+  /** 組み合わせが多すぎて途中で打ち切ったか */
+  truncated: boolean;
+}
+
+const MAX_COMBOS = 1024;
+const LAMP_G = 1;
+const HIGH_G = 0.001; // パイロットランプ、内蔵の表示灯（負荷よりずっと大きい抵抗）
+const LIT = 0.5;
+
+class UnionFind {
+  parent: Map<string, string>;
+  constructor(from?: UnionFind) {
+    this.parent = from ? new Map(from.parent) : new Map();
+  }
+  find(k: string): string {
+    let p = this.parent.get(k);
+    if (p === undefined) {
+      this.parent.set(k, k);
+      return k;
+    }
+    let root = k;
+    while (p !== root) {
+      root = p;
+      p = this.parent.get(root) as string;
+    }
+    // 経路圧縮
+    let cur = k;
+    while (cur !== root) {
+      const next = this.parent.get(cur) as string;
+      this.parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  }
+  union(a: string, b: string): void {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra !== rb) this.parent.set(ra, rb);
+  }
+}
+
+export function tkey(deviceId: string, terminal: string): string {
+  return `t:${deviceId}.${terminal}`;
+}
+
+export function deviceName(d: Device): string {
+  const def = DEVICE_DEFS[d.kind];
+  return d.label ? `${def.short}「${d.label}」` : def.short;
+}
+
+export function endpointName(doc: Doc, ep: Endpoint): string {
+  if (isJointEp(ep)) {
+    const j = doc.joints.find((x) => x.id === ep.joint);
+    const box = j?.box ? doc.boxes.find((b) => b.id === j.box) : undefined;
+    return box ? `${box.label || 'ボックス'}の接続点` : '接続点';
+  }
+  const d = doc.devices.find((x) => x.id === ep.device);
+  return d ? `${deviceName(d)}の${ep.terminal}` : `?${ep.terminal}`;
+}
+
+export function wireName(doc: Doc, w: Wire): string {
+  return `${COLOR_NAMES[w.color]}（${endpointName(doc, w.a)}–${endpointName(doc, w.b)}）`;
+}
+
+function normLabel(s: string | undefined): string {
+  return (s ?? '').replace(/\s/g, '');
+}
+
+/** 器具やボックスが 1 か所に入る場所の名前（ケーブルの区間を数えるのに使う） */
+export function placeOf(doc: Doc, ep: Endpoint): string {
+  if (isJointEp(ep)) {
+    const j = doc.joints.find((x) => x.id === ep.joint);
+    return j?.box ?? `j:${ep.joint}`;
+  }
+  const d = doc.devices.find((x) => x.id === ep.device);
+  if (!d) return `?${ep.device}`;
+  return d.group ? `g:${d.group}` : d.id;
+}
+
+export function normalizePlace(doc: Doc, place: string): string {
+  const d = doc.devices.find((x) => x.id === place);
+  if (d?.group) return `g:${d.group}`;
+  return place;
+}
+
+export function placeName(doc: Doc, place: string): string {
+  if (place.startsWith('g:')) return `スイッチボックス「${place.slice(2)}」`;
+  const box = doc.boxes.find((b) => b.id === place);
+  if (box) return `ボックス ${box.label || box.id}`;
+  const d = doc.devices.find((x) => x.id === place);
+  if (d) return deviceName(d);
+  return place;
+}
+
+export function parseCableSpec(spec: string): { cores: number; size?: WireSize; colors: WireColor[] } {
+  const s = spec.replace(/\s/g, '').toUpperCase();
+  const sizeMatch = s.match(/(1\.6|2\.0|2\.6)/);
+  const size = sizeMatch ? (sizeMatch[1] as WireSize) : undefined;
+  const coreMatch = s.match(/(\d)C/);
+  const cores = coreMatch ? Number(coreMatch[1]) : 1;
+  let colors: WireColor[];
+  if (/^E\d/.test(s)) colors = ['green'];
+  else if (cores === 2) colors = ['black', 'white'];
+  else if (cores === 3) colors = ['black', 'white', 'red'];
+  else if (cores === 4) colors = ['black', 'white', 'red', 'green'];
+  else colors = [];
+  return { cores, size, colors };
+}
+
+interface Ctx {
+  doc: Doc;
+  issues: Issue[];
+  devices: Map<string, Device>;
+  joints: Map<string, Joint>;
+  wiresAt: Map<string, Wire[]>;
+  staticUf: UnionFind;
+  /** 静的なネットのうち、接地側（電位 0 の電源端子）を含むもの */
+  groundedRoots: Set<string>;
+  /** 静的なネットのうち、100V の L を含むもの */
+  lineRoots: Set<string>;
+}
+
+function add(ctx: Ctx, level: IssueLevel, code: string, message: string, targets: string[]): void {
+  ctx.issues.push({ level, code, message, targets });
+}
+
+export function checkDoc(doc: Doc): CheckReport {
+  const ctx: Ctx = {
+    doc,
+    issues: [],
+    devices: new Map(doc.devices.map((d) => [d.id, d])),
+    joints: new Map(doc.joints.map((j) => [j.id, j])),
+    wiresAt: new Map(),
+    staticUf: new UnionFind(),
+    groundedRoots: new Set(),
+    lineRoots: new Set(),
+  };
+
+  const validWires = checkWireRefs(ctx);
+  for (const w of validWires) {
+    for (const ep of [w.a, w.b]) {
+      const k = epKey(ep);
+      const list = ctx.wiresAt.get(k) ?? [];
+      list.push(w);
+      ctx.wiresAt.set(k, list);
+    }
+    ctx.staticUf.union(epKey(w.a), epKey(w.b));
+  }
+
+  for (const d of doc.devices) {
+    const sim = DEVICE_DEFS[d.kind].sim;
+    if (sim.type !== 'source') continue;
+    for (const [t, v] of Object.entries(sim.potentials)) {
+      const root = ctx.staticUf.find(tkey(d.id, t));
+      if (v === 0) ctx.groundedRoots.add(root);
+      if (d.kind === 'source100' && t === 'L') ctx.lineRoots.add(root);
+    }
+  }
+
+  if (!doc.devices.some((d) => DEVICE_DEFS[d.kind].sim.type === 'source')) {
+    add(ctx, 'warning', 'no-source', '電源がありません。回路のシミュレーションには電源が必要です。', []);
+  }
+
+  checkColors(ctx, validWires);
+  checkPolarity(ctx);
+  checkJoints(ctx);
+  checkTerminalsConnected(ctx);
+  checkCables(ctx, validWires);
+  const sim = simulate(ctx, validWires);
+
+  const order: Record<IssueLevel, number> = { error: 0, warning: 1, info: 2 };
+  ctx.issues.sort((a, b) => order[a.level] - order[b.level]);
+  return { issues: ctx.issues, ...sim };
+}
+
+function checkWireRefs(ctx: Ctx): Wire[] {
+  const valid: Wire[] = [];
+  const seen = new Map<string, Wire>();
+  for (const w of ctx.doc.wires) {
+    let ok = true;
+    for (const ep of [w.a, w.b]) {
+      if (isJointEp(ep)) {
+        if (!ctx.joints.has(ep.joint)) ok = false;
+      } else {
+        const d = ctx.devices.get(ep.device);
+        if (!d || !hasTerminal(d, ep.terminal)) ok = false;
+      }
+    }
+    if (!ok) {
+      add(ctx, 'error', 'bad-ref', '存在しない器具・端子・接続点につながっている電線があります。', [w.id]);
+      continue;
+    }
+    if (epKey(w.a) === epKey(w.b)) {
+      add(ctx, 'error', 'self-loop', '電線の両端が同じ端子です。', [w.id]);
+      continue;
+    }
+    const pairKey = [epKey(w.a), epKey(w.b)].sort().join('|');
+    const dup = seen.get(pairKey);
+    if (dup) add(ctx, 'warning', 'dup-wire', '同じ 2 点を結ぶ電線が 2 本あります。', [w.id, dup.id]);
+    seen.set(pairKey, w);
+    valid.push(w);
+  }
+  return valid;
+}
+
+function checkColors(ctx: Ctx, wires: Wire[]): void {
+  for (const w of wires) {
+    const root = ctx.staticUf.find(epKey(w.a));
+    const grounded = ctx.groundedRoots.has(root);
+    const line = ctx.lineRoots.has(root);
+    const eTerminal = [w.a, w.b].some((ep) => {
+      if (isJointEp(ep)) return false;
+      const d = ctx.devices.get(ep.device);
+      if (!d) return false;
+      return terminalDefs(d).find((t) => t.id === ep.terminal)?.pol === 'E';
+    });
+    if (w.color === 'any') continue;
+    if (eTerminal && w.color !== 'green') {
+      add(ctx, 'error', 'color-earth', `接地線（E 端子につながる線）は緑にします：${wireName(ctx.doc, w)}`, [w.id]);
+    } else if (!eTerminal && w.color === 'green') {
+      add(ctx, 'error', 'color-green', `緑は接地線にだけ使います：${wireName(ctx.doc, w)}`, [w.id]);
+    } else if (grounded && w.color !== 'white') {
+      add(
+        ctx,
+        'error',
+        'color-grounded',
+        `電源からの接地側の電線は白にします（施工条件の通常の指定）：${wireName(ctx.doc, w)}`,
+        [w.id],
+      );
+    } else if (line && w.color !== 'black') {
+      add(
+        ctx,
+        'warning',
+        'color-line',
+        `電源からスイッチ・コンセントまでの非接地側は黒にするのが通常の施工条件です（渡り線も黒）：${wireName(ctx.doc, w)}`,
+        [w.id],
+      );
+    }
+  }
+}
+
+function checkPolarity(ctx: Ctx): void {
+  for (const d of ctx.doc.devices) {
+    const sim = DEVICE_DEFS[d.kind].sim;
+    for (const t of terminalDefs(d)) {
+      const k = tkey(d.id, t.id);
+      const wires = ctx.wiresAt.get(k) ?? [];
+      if (wires.length === 0) continue;
+      const grounded = ctx.groundedRoots.has(ctx.staticUf.find(k));
+      if (t.pol === 'W') {
+        if (!grounded) {
+          add(ctx, 'error', 'polarity', `${deviceName(d)}の ${t.id} 端子（接地側）が、電源の接地側につながっていません。`, [d.id]);
+        }
+        for (const w of wires) {
+          if (w.color !== 'white' && w.color !== 'any') {
+            add(ctx, 'error', 'polarity-color', `${deviceName(d)}の ${t.id} 端子（接地側）には白をつなぎます。`, [d.id, w.id]);
+          }
+        }
+      } else if (t.needsN && !grounded) {
+        add(ctx, 'error', 'needs-n', `${deviceName(d)}の ${t.id} 端子は接地側につなぎます。`, [d.id]);
+      }
+    }
+    if (sim.type === 'switch') {
+      const contactTerms = new Set(sim.states.flatMap((s) => s.closed.flat()));
+      for (const t of contactTerms) {
+        const k = tkey(d.id, t);
+        if ((ctx.wiresAt.get(k) ?? []).length === 0) continue;
+        if (ctx.groundedRoots.has(ctx.staticUf.find(k))) {
+          add(ctx, 'error', 'switch-grounded', `${deviceName(d)}の接点（${t}）に接地側がつながっています。スイッチは非接地側を入り切りします。`, [d.id]);
+        }
+      }
+    }
+    if (sim.type === 'lamp') {
+      // ランプ類の非接地側が、スイッチを通らずに電源の L に直結していないか
+      const k = tkey(d.id, sim.a);
+      if ((ctx.wiresAt.get(k) ?? []).length > 0 && ctx.lineRoots.has(ctx.staticUf.find(k))) {
+        add(ctx, 'warning', 'lamp-direct', `${deviceName(d)}が、スイッチを通らずに電源の非接地側に直接つながっています。`, [d.id]);
+      }
+    }
+  }
+}
+
+function wireSizesAt(ctx: Ctx, key: string): WireSize[] {
+  return (ctx.wiresAt.get(key) ?? []).map((w) => w.size);
+}
+
+function checkJoints(ctx: Ctx): void {
+  for (const j of ctx.doc.joints) {
+    const key = `j:${j.id}`;
+    const wires = ctx.wiresAt.get(key) ?? [];
+    const box = j.box ? ctx.doc.boxes.find((b) => b.id === j.box) : undefined;
+    if (!box) {
+      add(ctx, 'warning', 'joint-outside', '接続点がボックスの外にあります。電線の接続はボックスの中で行います。', [j.id]);
+    } else if (box.method !== j.method) {
+      add(
+        ctx,
+        'warning',
+        'joint-method',
+        `ボックス ${box.label} は${box.method === 'sleeve' ? 'リングスリーブ' : '差込形コネクタ'}の指定ですが、この接続点は${j.method === 'sleeve' ? 'リングスリーブ' : '差込形コネクタ'}になっています。`,
+        [j.id, box.id],
+      );
+    }
+    if (wires.length === 0) {
+      add(ctx, 'warning', 'joint-empty', '電線がつながっていない接続点があります。', [j.id]);
+      continue;
+    }
+    if (wires.length === 1) {
+      add(ctx, 'warning', 'joint-single', '電線が 1 本しかない接続点があります。', [j.id, wires[0].id]);
+      continue;
+    }
+    const sizes = wireSizesAt(ctx, key);
+    if (j.method === 'sleeve') {
+      const rec = recommendSleeve(sizes);
+      if (!rec) continue;
+      const where = box ? `ボックス ${box.label}` : '';
+      if (!j.sleeve || !j.mark) {
+        add(ctx, 'info', 'sleeve-unset', `${where}の接続点（${describeSizes(sizes)}）のスリーブと刻印を、プロパティで選んでください。`, [j.id]);
+      } else if (j.sleeve !== rec.sleeve || j.mark !== rec.mark) {
+        add(
+          ctx,
+          'error',
+          'sleeve-wrong',
+          `${where}の接続点（${describeSizes(sizes)}）は${rec.sleeve}スリーブ・刻印「${rec.mark}」ですが、${j.sleeve}スリーブ・刻印「${j.mark}」になっています。`,
+          [j.id],
+        );
+      }
+    }
+  }
+}
+
+function checkTerminalsConnected(ctx: Ctx): void {
+  for (const d of ctx.doc.devices) {
+    const sim = DEVICE_DEFS[d.kind].sim;
+    if (sim.type === 'none' || sim.type === 'source') continue;
+    const missing = terminalDefs(d)
+      .filter((t) => t.pol !== 'E')
+      .filter((t) => (ctx.wiresAt.get(tkey(d.id, t.id)) ?? []).length === 0)
+      .map((t) => t.id);
+    if (missing.length > 0) {
+      add(ctx, 'warning', 'terminal-open', `${deviceName(d)}の端子 ${missing.join('、')} に電線がつながっていません。`, [d.id]);
+    }
+  }
+}
+
+function checkCables(ctx: Ctx, wires: Wire[]): void {
+  const doc = ctx.doc;
+  if (doc.cables.length === 0) return;
+  const actual = new Map<string, Wire[]>();
+  for (const w of wires) {
+    const pa = placeOf(doc, w.a);
+    const pb = placeOf(doc, w.b);
+    if (pa === pb) continue; // 渡り線、同じボックスの中
+    const key = [pa, pb].sort().join('|');
+    const list = actual.get(key) ?? [];
+    list.push(w);
+    actual.set(key, list);
+  }
+  const expected = new Map<string, { cores: number; colors: WireColor[]; sizes: Set<WireSize>; specs: string[]; ids: string[] }>();
+  for (const c of doc.cables) {
+    const pa = normalizePlace(doc, c.a);
+    const pb = normalizePlace(doc, c.b);
+    const key = [pa, pb].sort().join('|');
+    const spec = parseCableSpec(c.spec);
+    const e = expected.get(key) ?? { cores: 0, colors: [], sizes: new Set<WireSize>(), specs: [], ids: [] };
+    const n = Math.max(1, c.count || 1);
+    e.cores += spec.cores * n;
+    for (let i = 0; i < n; i++) e.colors.push(...spec.colors);
+    if (spec.size) e.sizes.add(spec.size);
+    e.specs.push(n > 1 ? `${c.spec}×${n}` : c.spec);
+    e.ids.push(c.id);
+    expected.set(key, e);
+  }
+  for (const [key, e] of expected) {
+    const [pa, pb] = key.split('|');
+    const ws = actual.get(key) ?? [];
+    const section = `${placeName(doc, pa)}–${placeName(doc, pb)}（${e.specs.join('、')}）`;
+    if (ws.length !== e.cores) {
+      add(ctx, 'error', 'cable-count', `${section}は ${e.cores} 本のはずですが、複線図では ${ws.length} 本です。`, ws.map((w) => w.id));
+    }
+    if (e.colors.length > 0) {
+      const remaining = [...e.colors];
+      const bad: Wire[] = [];
+      for (const w of ws) {
+        if (w.color === 'any') continue;
+        const i = remaining.indexOf(w.color);
+        if (i >= 0) remaining.splice(i, 1);
+        else bad.push(w);
+      }
+      if (bad.length > 0) {
+        const allowed = e.colors.map((c) => COLOR_NAMES[c]).join('・');
+        add(ctx, 'error', 'cable-color', `${section}の心線の色は ${allowed} ですが、合わない色の電線があります。`, bad.map((w) => w.id));
+      }
+    }
+    if (e.sizes.size === 1) {
+      const size = [...e.sizes][0];
+      const bad = ws.filter((w) => w.size !== size);
+      if (bad.length > 0) add(ctx, 'error', 'cable-size', `${section}の電線は ${size}mm です。`, bad.map((w) => w.id));
+    }
+  }
+  for (const [key, ws] of actual) {
+    if (expected.has(key)) continue;
+    const [pa, pb] = key.split('|');
+    add(ctx, 'warning', 'cable-missing', `${placeName(doc, pa)}–${placeName(doc, pb)}の間は単線図にケーブルがありません（${ws.length} 本）。`, ws.map((w) => w.id));
+  }
+}
+
+// ---------------------------------------------------------------- シミュレーション
+
+interface Element {
+  a: string;
+  b: string;
+  g: number;
+}
+
+function solveVoltages(uf: UnionFind, fixed: Map<string, number>, elements: Element[]): Map<string, number> {
+  const adj = new Map<string, string[]>();
+  const edges = elements
+    .map((e) => ({ a: uf.find(e.a), b: uf.find(e.b), g: e.g }))
+    .filter((e) => e.a !== e.b);
+  for (const e of edges) {
+    adj.set(e.a, [...(adj.get(e.a) ?? []), e.b]);
+    adj.set(e.b, [...(adj.get(e.b) ?? []), e.a]);
+  }
+  // 電源から素子をたどって届くノードだけを解く（浮いたノードは電圧なし）
+  const driven = new Set<string>(fixed.keys());
+  const queue = [...fixed.keys()];
+  while (queue.length > 0) {
+    const n = queue.pop() as string;
+    for (const m of adj.get(n) ?? []) {
+      if (!driven.has(m)) {
+        driven.add(m);
+        queue.push(m);
+      }
+    }
+  }
+  const unknown = [...driven].filter((n) => !fixed.has(n));
+  const index = new Map(unknown.map((n, i) => [n, i]));
+  const size = unknown.length;
+  const G = Array.from({ length: size }, () => new Array<number>(size + 1).fill(0));
+  for (const e of edges) {
+    const ia = index.get(e.a);
+    const ib = index.get(e.b);
+    if (ia !== undefined) {
+      G[ia][ia] += e.g;
+      if (ib !== undefined) G[ia][ib] -= e.g;
+      else if (fixed.has(e.b)) G[ia][size] += e.g * (fixed.get(e.b) as number);
+    }
+    if (ib !== undefined) {
+      G[ib][ib] += e.g;
+      if (ia !== undefined) G[ib][ia] -= e.g;
+      else if (fixed.has(e.a)) G[ib][size] += e.g * (fixed.get(e.a) as number);
+    }
+  }
+  // ガウスの消去法
+  for (let c = 0; c < size; c++) {
+    let piv = c;
+    for (let r = c + 1; r < size; r++) if (Math.abs(G[r][c]) > Math.abs(G[piv][c])) piv = r;
+    [G[c], G[piv]] = [G[piv], G[c]];
+    const p = G[c][c];
+    if (Math.abs(p) < 1e-12) continue;
+    for (let r = 0; r < size; r++) {
+      if (r === c) continue;
+      const f = G[r][c] / p;
+      if (f === 0) continue;
+      for (let k = c; k <= size; k++) G[r][k] -= f * G[c][k];
+    }
+  }
+  const v = new Map(fixed);
+  unknown.forEach((n, i) => {
+    const p = G[i][i];
+    v.set(n, Math.abs(p) < 1e-12 ? 0 : G[i][size] / p);
+  });
+  return v;
+}
+
+function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
+  const doc = ctx.doc;
+  const switches = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'switch');
+  const sources = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'source');
+  const columns: SimColumn[] = [];
+  for (const d of doc.devices) {
+    const sim = DEVICE_DEFS[d.kind].sim;
+    const name = deviceName(d);
+    if (sim.type === 'lamp') columns.push({ key: d.id, label: name, kind: 'lamp' });
+    else if (sim.type === 'pilot') columns.push({ key: d.id, label: name, kind: 'pilot' });
+    else if (sim.type === 'outlet') columns.push({ key: d.id, label: name, kind: 'outlet' });
+    else if (sim.type === 'switch') {
+      if (sim.indicator) columns.push({ key: `${d.id}#ind`, label: `${name}の表示灯`, kind: 'indicator' });
+      if (sim.supply) columns.push({ key: `${d.id}#supply`, label: `${name}の電源`, kind: 'supply' });
+    }
+  }
+  const switchInfo = switches.map((d) => ({ id: d.id, label: deviceName(d) }));
+  if (sources.length === 0) return { switches: switchInfo, columns, rows: [], truncated: false };
+
+  const stateLists: SwitchState[][] = switches.map((d) => (DEVICE_DEFS[d.kind].sim as Extract<SimSpec, { type: 'switch' }>).states);
+  let total = 1;
+  for (const s of stateLists) total *= s.length;
+  const truncated = total > MAX_COMBOS;
+  const count = Math.min(total, MAX_COMBOS);
+
+  const base = new UnionFind();
+  for (const w of wires) base.union(epKey(w.a), epKey(w.b));
+
+  const rows: SimRow[] = [];
+  for (let combo = 0; combo < count; combo++) {
+    const idx: number[] = [];
+    let rest = combo;
+    for (const list of stateLists) {
+      idx.push(rest % list.length);
+      rest = Math.floor(rest / list.length);
+    }
+    const uf = new UnionFind(base);
+    switches.forEach((d, i) => {
+      for (const [p, q] of stateLists[i][idx[i]].closed) uf.union(tkey(d.id, p), tkey(d.id, q));
+    });
+    const fixed = new Map<string, number>();
+    let short = false;
+    for (const d of sources) {
+      const sim = DEVICE_DEFS[d.kind].sim as Extract<SimSpec, { type: 'source' }>;
+      for (const [t, v] of Object.entries(sim.potentials)) {
+        const r = uf.find(tkey(d.id, t));
+        const prev = fixed.get(r);
+        if (prev !== undefined && prev !== v) short = true;
+        fixed.set(r, v);
+      }
+    }
+    const states = switches.map((_, i) => stateLists[i][idx[i]].name);
+    if (short) {
+      rows.push({ states, short: true, values: {} });
+      continue;
+    }
+    const elements: Element[] = [];
+    for (const d of doc.devices) {
+      const sim = DEVICE_DEFS[d.kind].sim;
+      if (sim.type === 'lamp') elements.push({ a: tkey(d.id, sim.a), b: tkey(d.id, sim.b), g: LAMP_G });
+      else if (sim.type === 'pilot') elements.push({ a: tkey(d.id, sim.a), b: tkey(d.id, sim.b), g: HIGH_G });
+      else if (sim.type === 'switch' && sim.indicator) {
+        elements.push({ a: tkey(d.id, sim.indicator.a), b: tkey(d.id, sim.indicator.b), g: HIGH_G });
+      }
+    }
+    const v = solveVoltages(uf, fixed, elements);
+    const across = (a: string, b: string): boolean => {
+      const va = v.get(uf.find(a));
+      const vb = v.get(uf.find(b));
+      return va !== undefined && vb !== undefined && Math.abs(va - vb) > LIT;
+    };
+    const values: Record<string, boolean> = {};
+    for (const d of doc.devices) {
+      const sim = DEVICE_DEFS[d.kind].sim;
+      if (sim.type === 'lamp' || sim.type === 'pilot' || sim.type === 'outlet') {
+        values[d.id] = across(tkey(d.id, sim.a), tkey(d.id, sim.b));
+      } else if (sim.type === 'switch') {
+        if (sim.indicator) values[`${d.id}#ind`] = across(tkey(d.id, sim.indicator.a), tkey(d.id, sim.indicator.b));
+        if (sim.supply) values[`${d.id}#supply`] = across(tkey(d.id, sim.supply[0]), tkey(d.id, sim.supply[1]));
+      }
+    }
+    rows.push({ states, short: false, values });
+  }
+
+  if (truncated) {
+    add(ctx, 'warning', 'sim-truncated', `スイッチの組み合わせが ${total} 通りあるので、最初の ${MAX_COMBOS} 通りだけ調べました。`, []);
+  }
+  judge(ctx, switches, stateLists, rows, count);
+  return { switches: switchInfo, columns, rows, truncated };
+}
+
+function judge(ctx: Ctx, switches: Device[], stateLists: SwitchState[][], rows: SimRow[], count: number): void {
+  const doc = ctx.doc;
+  const shortRows = rows.filter((r) => r.short);
+  if (shortRows.length > 0) {
+    const example = shortRows[0].states.map((s, i) => `${deviceName(switches[i])}=${s}`).join('、');
+    add(
+      ctx,
+      'error',
+      'short',
+      `短絡します（${shortRows.length} 通りの状態で電源の異なる極がつながる）。例：${example || 'スイッチによらず'}`,
+      [],
+    );
+  }
+  const radix = stateLists.map((l) => l.length);
+  const comboOf = (idx: number[]): number => {
+    let c = 0;
+    for (let i = idx.length - 1; i >= 0; i--) c = c * radix[i] + idx[i];
+    return c;
+  };
+  const idxOf = (combo: number): number[] => {
+    const idx: number[] = [];
+    let rest = combo;
+    for (const r of radix) {
+      idx.push(rest % r);
+      rest = Math.floor(rest / r);
+    }
+    return idx;
+  };
+
+  const lamps = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'lamp');
+  const lampLitAt = (label: string, r: SimRow): boolean | undefined => {
+    const ls = lamps.filter((l) => normLabel(l.label) === label);
+    if (ls.length === 0 || r.short) return undefined;
+    return ls.some((l) => r.values[l.id]);
+  };
+
+  for (const lamp of lamps) {
+    const label = normLabel(lamp.label);
+    const controllers = new Set(switches.filter((s) => label && normLabel(s.label) === label).map((s) => s.id));
+    const valid = rows.filter((r) => !r.short);
+    if (valid.length === 0) continue;
+    const litRows = valid.filter((r) => r.values[lamp.id]);
+    if (litRows.length === 0) {
+      add(ctx, 'error', 'never-lit', `${deviceName(lamp)}は、どのスイッチの組み合わせでも点灯しません。`, [lamp.id]);
+      continue;
+    }
+    if (controllers.size === 0) {
+      if (litRows.length === valid.length) {
+        add(ctx, 'warning', 'no-controller', `${deviceName(lamp)}は常に点灯しています。同じ記号のスイッチがありません。`, [lamp.id]);
+      }
+    }
+    const reported = new Set<string>();
+    for (let combo = 0; combo < count; combo++) {
+      const r = rows[combo];
+      if (r.short) continue;
+      const idx = idxOf(combo);
+      switches.forEach((s, si) => {
+        for (let alt = 0; alt < radix[si]; alt++) {
+          if (alt === idx[si]) continue;
+          const nidx = [...idx];
+          nidx[si] = alt;
+          const c2 = comboOf(nidx);
+          if (c2 >= count) continue;
+          const r2 = rows[c2];
+          if (r2.short) continue;
+          const changed = r.values[lamp.id] !== r2.values[lamp.id];
+          const isCtl = controllers.has(s.id);
+          const key = `${s.id}:${isCtl}`;
+          if (reported.has(key)) continue;
+          if (isCtl && !changed) {
+            reported.add(key);
+            const at = r.states.map((st, i) => `${deviceName(switches[i])}=${st}`).join('、');
+            add(ctx, 'error', 'not-controlled', `${deviceName(s)}を切り替えても${deviceName(lamp)}が変わらない状態があります（${at}）。`, [lamp.id, s.id]);
+          } else if (!isCtl && changed) {
+            reported.add(key);
+            add(ctx, 'error', 'wrong-controller', `${deviceName(lamp)}が、記号の違う${deviceName(s)}で点滅します。`, [lamp.id, s.id]);
+          }
+        }
+      });
+    }
+  }
+
+  const valid = rows.filter((r) => !r.short);
+  if (valid.length === 0) return;
+  for (const d of doc.devices) {
+    const sim = DEVICE_DEFS[d.kind].sim;
+    if (sim.type === 'outlet') {
+      if (valid.some((r) => !r.values[d.id])) {
+        add(ctx, 'error', 'outlet-dead', `${deviceName(d)}に電圧がかからない状態があります。コンセントはスイッチを通さずに電源につなぎます。`, [d.id]);
+      }
+    } else if (sim.type === 'pilot') {
+      const label = normLabel(d.label);
+      const lit = valid.map((r) => r.values[d.id]);
+      const behavior = lit.every(Boolean)
+        ? '常時点灯'
+        : lit.every((x) => !x)
+          ? '点灯しない'
+          : valid.every((r) => r.values[d.id] === lampLitAt(label, r))
+            ? '同時点滅'
+            : valid.every((r) => lampLitAt(label, r) !== undefined && r.values[d.id] === !lampLitAt(label, r))
+              ? '異時点滅'
+              : '不明な点灯';
+      const want = d.plMode === 'always' ? '常時点灯' : d.plMode === 'same' ? '同時点滅' : d.plMode === 'opposite' ? '異時点滅' : undefined;
+      if (want && want !== behavior) {
+        add(ctx, 'error', 'pilot-mode', `${deviceName(d)}は${want}の指定ですが、${behavior}になっています。`, [d.id]);
+      } else if (!want) {
+        add(ctx, 'info', 'pilot-observed', `${deviceName(d)}は${behavior}になっています（点灯方式が未指定）。`, [d.id]);
+      }
+    } else if (sim.type === 'switch') {
+      const si = switches.findIndex((s) => s.id === d.id);
+      if (sim.indicator) {
+        const bad = valid.some((r) => {
+          const on = r.states[si] !== sim.states[0].name;
+          const want = sim.indicator?.litWhen === 'on' ? on : !on;
+          return r.values[`${d.id}#ind`] !== want;
+        });
+        if (bad) {
+          const when = sim.indicator.litWhen === 'on' ? '入のとき' : '切のとき';
+          add(ctx, 'warning', 'indicator', `${deviceName(d)}の表示灯が「${when}だけ点灯」になりません。`, [d.id]);
+        }
+      }
+      if (sim.supply && valid.some((r) => !r.values[`${d.id}#supply`])) {
+        add(
+          ctx,
+          'error',
+          'supply',
+          `${deviceName(d)}の ${sim.supply[0]}–${sim.supply[1]} に電源が来ていません（${sim.supply[0]} に非接地側、${sim.supply[1]} に接地側）。`,
+          [d.id],
+        );
+      }
+    }
+  }
+}

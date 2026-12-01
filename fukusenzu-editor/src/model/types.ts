@@ -1,0 +1,185 @@
+// 複線図のデータモデル。画面の描画、回路チェック、AI とのやりとりのすべてがこの形を使う。
+
+export const DEVICE_KINDS = [
+  'source100',
+  'source200',
+  'source3p',
+  'receptacle',
+  'ceilingSq',
+  'ceilingRd',
+  'light',
+  'pilot',
+  'switch',
+  'switchH',
+  'switchL',
+  'switch3',
+  'switch4',
+  'outlet',
+  'outletE',
+  'outlet250',
+  'outletExposed',
+  'autoBlink',
+  'timeSwitch',
+  'remoteRelay',
+  'block',
+  'motor',
+  'ground',
+] as const;
+
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+
+export const WIRE_COLORS = ['black', 'white', 'red', 'green', 'any'] as const;
+export type WireColor = (typeof WIRE_COLORS)[number];
+
+export const WIRE_SIZES = ['1.6', '2.0', '2.6'] as const;
+export type WireSize = (typeof WIRE_SIZES)[number];
+
+export type Rotation = 0 | 90 | 180 | 270;
+
+/** パイロットランプの点灯方式：常時点灯、同時点滅、異時点滅 */
+export type PilotMode = 'always' | 'same' | 'opposite';
+
+export type JoinMethod = 'sleeve' | 'connector';
+export type SleeveSize = '小' | '中' | '大';
+export type SleeveMark = '○' | '小' | '中' | '大';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Device {
+  id: string;
+  kind: DeviceKind;
+  /** 単線図の記号（イ、ロ、ハ…）。スイッチとランプ類は同じ記号どうしが対応する */
+  label: string;
+  x: number;
+  y: number;
+  rotation: Rotation;
+  /** 同じスイッチボックス（取付枠）に入る器具は同じ名前にする。ケーブルの本数を数えるときに 1 か所として扱う */
+  group?: string;
+  /** パイロットランプだけ */
+  plMode?: PilotMode;
+  /** 汎用の端子台だけ：端子の名前 */
+  terminals?: string[];
+  note?: string;
+}
+
+/** ジョイントボックス（丸）またはアウトレットボックス（四角） */
+export interface Box {
+  id: string;
+  kind: 'joint' | 'outlet';
+  label: string;
+  x: number;
+  y: number;
+  /** 丸なら半径、四角なら幅の半分 */
+  size: number;
+  /** 施工条件で決まる、この箱の中の接続方法 */
+  method: JoinMethod;
+}
+
+/** 接続点。1 つの接続点に、接続材（リングスリーブか差込形コネクタ）を 1 個使う */
+export interface Joint {
+  id: string;
+  box?: string;
+  x: number;
+  y: number;
+  method: JoinMethod;
+  sleeve?: SleeveSize;
+  mark?: SleeveMark;
+}
+
+export type Endpoint = { device: string; terminal: string } | { joint: string };
+
+export interface Wire {
+  id: string;
+  a: Endpoint;
+  b: Endpoint;
+  color: WireColor;
+  size: WireSize;
+  /** 折れ点（ワールド座標） */
+  points: Point[];
+}
+
+/** 単線図に書かれたケーブル。a と b は場所（ボックスの id、器具の id、または "g:グループ名"） */
+export interface Cable {
+  id: string;
+  a: string;
+  b: string;
+  /** 例：VVF1.6-2C、VVF1.6-3C、EM-EEF2.0-2C、IV1.6、E1.6 */
+  spec: string;
+  count: number;
+}
+
+/** 施工省略などを表す破線の枠（見た目だけ） */
+export interface Region {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
+export interface RefFile {
+  name: string;
+  mediaType: string;
+  /** base64 */
+  data: string;
+}
+
+export interface Doc {
+  version: 1;
+  title: string;
+  devices: Device[];
+  boxes: Box[];
+  joints: Joint[];
+  wires: Wire[];
+  cables: Cable[];
+  regions: Region[];
+  /** 施工条件などのメモ（AI に渡す） */
+  conditions: string;
+  /** 問題の単線図など（画像か PDF） */
+  reference: RefFile[];
+}
+
+export function emptyDoc(): Doc {
+  return {
+    version: 1,
+    title: '無題の複線図',
+    devices: [],
+    boxes: [],
+    joints: [],
+    wires: [],
+    cables: [],
+    regions: [],
+    conditions: '',
+    reference: [],
+  };
+}
+
+export function isJointEp(ep: Endpoint): ep is { joint: string } {
+  return 'joint' in ep;
+}
+
+export function epKey(ep: Endpoint): string {
+  return isJointEp(ep) ? `j:${ep.joint}` : `t:${ep.device}.${ep.terminal}`;
+}
+
+export function sameEp(a: Endpoint, b: Endpoint): boolean {
+  return epKey(a) === epKey(b);
+}
+
+let idCounter = 0;
+export function newId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}${Date.now().toString(36)}${idCounter.toString(36)}`;
+}
+
+export const COLOR_NAMES: Record<WireColor, string> = {
+  black: '黒',
+  white: '白',
+  red: '赤',
+  green: '緑',
+  any: '色問わず',
+};

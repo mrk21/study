@@ -1,0 +1,639 @@
+// 複線図を描く SVG キャンバス。ドラッグで移動、ホイールで拡大縮小、空いたところのドラッグでスクロール。
+// 配線モードでは、端子か接続点をクリックして始め、もう一方の端子か接続点をクリックして終える。
+// ボックスの中の空いたところをクリックすると、そこに接続点を作ってつなぐ。ボックスの外をクリックすると折れ点になる。
+
+import type { PointerEvent as RPointerEvent, RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Box, Device, Doc, Endpoint, Point, WireColor, WireSize } from '../model/types.ts';
+import { DEVICE_DEFS, terminalDefs, terminalPos } from '../model/devices.ts';
+import { newId, sameEp } from '../model/types.ts';
+import type { Selection, Tool } from './editorTypes.ts';
+import { DeviceBody, FONT, WIRE_STYLE, deviceBounds } from './symbols.tsx';
+import { addJoint, addWire, boxAt, contentBounds, epPos, snap, snapP } from './docOps.ts';
+
+interface Props {
+  doc: Doc;
+  selection: Selection;
+  tool: Tool;
+  wireColor: WireColor;
+  wireSize: WireSize;
+  highlights: Set<string>;
+  showColorLabels: boolean;
+  fitSignal: number;
+  svgRef: RefObject<SVGSVGElement | null>;
+  onSelect(sel: Selection): void;
+  onCommit(doc: Doc): void;
+  onReplace(doc: Doc): void;
+  onDragStart(): void;
+  onDragEnd(): void;
+  onToolDone(): void;
+}
+
+type Drag =
+  | { t: 'pan'; sx: number; sy: number; vx: number; vy: number; moved: boolean; world: Point }
+  | {
+      t: 'move';
+      target: 'device' | 'box' | 'joint' | 'region';
+      id: string;
+      start: Point;
+      orig: Point;
+      jointOrig: Map<string, Point>;
+      moved: boolean;
+    }
+  | { t: 'waypoint'; wireId: string; index: number; start: Point; orig: Point; moved: boolean };
+
+interface Draft {
+  from: Endpoint;
+  points: Point[];
+}
+
+const COLOR_LABEL: Record<WireColor, string> = { black: '黒', white: '白', red: '赤', green: '緑', any: '' };
+
+export function Canvas(props: Props) {
+  const { doc, selection, tool, highlights, svgRef } = props;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 800, h: 600 });
+  const [view, setView] = useState({ x: -40, y: -40, scale: 1 });
+  const [cursor, setCursor] = useState<Point>({ x: 0, y: 0 });
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  const fit = useCallback(() => {
+    const b = contentBounds(doc);
+    const el = wrapRef.current;
+    const w = el?.clientWidth ?? size.w;
+    const h = el?.clientHeight ?? size.h;
+    const scale = Math.min(2, Math.max(0.2, Math.min(w / (b.w + 80), h / (b.h + 80))));
+    setView({ scale, x: b.x + b.w / 2 - w / scale / 2, y: b.y + b.h / 2 - h / scale / 2 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, size]);
+
+  useEffect(() => {
+    fit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fitSignal]);
+
+  useEffect(() => {
+    if (tool.mode !== 'wire') setDraft(null);
+  }, [tool.mode]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDraft(null);
+      if (e.key === 'Backspace' && draft && draft.points.length > 0) {
+        e.preventDefault();
+        setDraft({ ...draft, points: draft.points.slice(0, -1) });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [draft]);
+
+  // ホイールで拡大縮小（preventDefault のため passive: false で登録する）
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const v = viewRef.current;
+      const r = svg.getBoundingClientRect();
+      const cx = e.clientX - r.left;
+      const cy = e.clientY - r.top;
+      const wx = v.x + cx / v.scale;
+      const wy = v.y + cy / v.scale;
+      const scale = Math.min(5, Math.max(0.2, v.scale * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+      setView({ scale, x: wx - cx / scale, y: wy - cy / scale });
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [svgRef]);
+
+  const toWorld = (e: { clientX: number; clientY: number }): Point => {
+    const svg = svgRef.current;
+    const r = svg ? svg.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: view.x + (e.clientX - r.left) / view.scale, y: view.y + (e.clientY - r.top) / view.scale };
+  };
+
+  const capture = (e: RPointerEvent) => {
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  // ---------------------------------------------------------------- 配線
+  const finishWire = (target: Endpoint, base: Doc = doc) => {
+    if (!draft) return;
+    if (sameEp(draft.from, target)) return;
+    const { doc: next, id } = addWire(base, draft.from, target, props.wireColor, props.wireSize, draft.points);
+    props.onCommit(next);
+    props.onSelect({ type: 'wire', id });
+    setDraft(null);
+  };
+
+  const clickEndpoint = (ep: Endpoint) => {
+    if (!draft) setDraft({ from: ep, points: [] });
+    else finishWire(ep);
+  };
+
+  const clickBackground = (p: Point) => {
+    if (tool.mode === 'place') {
+      placeItem(p);
+      return;
+    }
+    if (tool.mode === 'wire') {
+      const box = boxAt(doc, p);
+      if (box) {
+        const { doc: withJoint, joint } = addJoint(doc, snapP(p, 5), box);
+        if (draft) finishWire({ joint: joint.id }, withJoint);
+        else {
+          props.onCommit(withJoint);
+          setDraft({ from: { joint: joint.id }, points: [] });
+        }
+      } else if (draft) {
+        setDraft({ ...draft, points: [...draft.points, snapP(p, 5)] });
+      }
+      return;
+    }
+    props.onSelect(null);
+  };
+
+  const placeItem = (raw: Point) => {
+    if (tool.mode !== 'place') return;
+    const p = snapP(raw);
+    const item = tool.item;
+    if (item.kind === 'device') {
+      const def = DEVICE_DEFS[item.device];
+      const device: Device = { id: newId('d'), kind: item.device, label: '', x: p.x, y: p.y, rotation: 0 };
+      if (item.device === 'block') device.terminals = ['1', '2', '3'];
+      if (item.device === 'pilot') device.plMode = 'same';
+      if (def.category === '電源') device.label = '';
+      props.onCommit({ ...doc, devices: [...doc.devices, device] });
+      props.onSelect({ type: 'device', id: device.id });
+    } else if (item.kind === 'box') {
+      const used = new Set(doc.boxes.map((b) => b.label));
+      const label = 'ABCDEFGHIJ'.split('').find((c) => !used.has(c)) ?? '';
+      const box: Box = { id: newId('b'), kind: item.box, label, x: p.x, y: p.y, size: item.box === 'joint' ? 65 : 55, method: 'sleeve' };
+      props.onCommit({ ...doc, boxes: [...doc.boxes, box] });
+      props.onSelect({ type: 'box', id: box.id });
+    } else {
+      const region = { id: newId('r'), x: p.x - 80, y: p.y - 50, w: 160, h: 100, label: '施工省略' };
+      props.onCommit({ ...doc, regions: [...doc.regions, region] });
+      props.onSelect({ type: 'region', id: region.id });
+    }
+    props.onToolDone();
+  };
+
+  // ---------------------------------------------------------------- ポインタ
+  const startMove = (e: RPointerEvent, target: 'device' | 'box' | 'joint' | 'region', id: string, orig: Point) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    props.onSelect({ type: target, id });
+    const jointOrig = new Map<string, Point>();
+    if (target === 'box') for (const j of doc.joints) if (j.box === id) jointOrig.set(j.id, { x: j.x, y: j.y });
+    dragRef.current = { t: 'move', target, id, start: toWorld(e), orig, jointOrig, moved: false };
+    props.onDragStart();
+    capture(e);
+  };
+
+  const onPointerDownBg = (e: RPointerEvent) => {
+    if (e.button === 2) {
+      setDraft(null);
+      return;
+    }
+    dragRef.current = { t: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false, world: toWorld(e) };
+    capture(e);
+  };
+
+  const onPointerMove = (e: RPointerEvent) => {
+    const p = toWorld(e);
+    setCursor(p);
+    const d = dragRef.current;
+    if (!d) return;
+    if (d.t === 'pan') {
+      const dx = e.clientX - d.sx;
+      const dy = e.clientY - d.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+      if (d.moved) setView({ ...view, x: d.vx - dx / view.scale, y: d.vy - dy / view.scale });
+      return;
+    }
+    const dx = p.x - d.start.x;
+    const dy = p.y - d.start.y;
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3 / view.scale) return;
+    d.moved = true;
+    if (d.t === 'waypoint') {
+      const np = snapP({ x: d.orig.x + dx, y: d.orig.y + dy }, 5);
+      props.onReplace({
+        ...doc,
+        wires: doc.wires.map((w) => (w.id === d.wireId ? { ...w, points: w.points.map((q, i) => (i === d.index ? np : q)) } : w)),
+      });
+      return;
+    }
+    const g = d.target === 'joint' ? 5 : 10;
+    const nx = snap(d.orig.x + dx, g);
+    const ny = snap(d.orig.y + dy, g);
+    if (d.target === 'device') {
+      props.onReplace({ ...doc, devices: doc.devices.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)) });
+    } else if (d.target === 'region') {
+      props.onReplace({ ...doc, regions: doc.regions.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)) });
+    } else if (d.target === 'joint') {
+      props.onReplace({ ...doc, joints: doc.joints.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)) });
+    } else {
+      const ddx = nx - d.orig.x;
+      const ddy = ny - d.orig.y;
+      props.onReplace({
+        ...doc,
+        boxes: doc.boxes.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)),
+        joints: doc.joints.map((j) => {
+          const o = d.jointOrig.get(j.id);
+          return o ? { ...j, x: o.x + ddx, y: o.y + ddy } : j;
+        }),
+      });
+    }
+  };
+
+  const onPointerUp = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d) return;
+    if (d.t === 'pan') {
+      if (!d.moved) clickBackground(d.world);
+      return;
+    }
+    if (d.t === 'move' && d.target === 'joint' && d.moved) {
+      // 接続点を動かしたら、入っているボックスを付け直す
+      const j = doc.joints.find((x) => x.id === d.id);
+      if (j) {
+        const box = boxAt(doc, j);
+        if ((box?.id ?? undefined) !== j.box) {
+          props.onReplace({
+            ...doc,
+            joints: doc.joints.map((x) => (x.id === j.id ? { ...x, box: box?.id, method: box?.method ?? x.method } : x)),
+          });
+        }
+      }
+    }
+    props.onDragEnd();
+  };
+
+  const onDoubleClickWire = (e: React.MouseEvent, wireId: string) => {
+    e.stopPropagation();
+    const w = doc.wires.find((x) => x.id === wireId);
+    if (!w) return;
+    const a = epPos(doc, w.a);
+    const b = epPos(doc, w.b);
+    if (!a || !b) return;
+    const p = snapP(toWorld(e), 5);
+    const pts = [a, ...w.points, b];
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const dd = distToSeg(p, pts[i], pts[i + 1]);
+      if (dd < bestD) {
+        bestD = dd;
+        best = i;
+      }
+    }
+    const points = [...w.points];
+    points.splice(best, 0, p);
+    props.onCommit({ ...doc, wires: doc.wires.map((x) => (x.id === wireId ? { ...x, points } : x)) });
+  };
+
+  // ---------------------------------------------------------------- 描画
+  const groups = useMemo(() => {
+    const map = new Map<string, { x0: number; y0: number; x1: number; y1: number }>();
+    for (const d of doc.devices) {
+      if (!d.group) continue;
+      const b = deviceBounds(d);
+      const g = map.get(d.group) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      g.x0 = Math.min(g.x0, b.x);
+      g.y0 = Math.min(g.y0, b.y);
+      g.x1 = Math.max(g.x1, b.x + b.w);
+      g.y1 = Math.max(g.y1, b.y + b.h);
+      map.set(d.group, g);
+    }
+    return [...map.entries()];
+  }, [doc.devices]);
+
+  const isSel = (type: string, id: string) => selection?.type === type && selection.id === id;
+  const wireMode = tool.mode === 'wire';
+  const viewBox = `${view.x} ${view.y} ${size.w / view.scale} ${size.h / view.scale}`;
+  const draftFrom = draft ? epPos(doc, draft.from) : undefined;
+
+  return (
+    <div ref={wrapRef} className={`canvas-wrap mode-${tool.mode}`}>
+      <svg
+        ref={svgRef}
+        width={size.w}
+        height={size.h}
+        viewBox={viewBox}
+        onPointerDown={onPointerDownBg}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <defs>
+          <pattern id="grid" width={10} height={10} patternUnits="userSpaceOnUse">
+            <circle cx={0} cy={0} r={0.7} fill="#cfd6df" />
+          </pattern>
+        </defs>
+        <rect className="ui" x={view.x} y={view.y} width={size.w / view.scale} height={size.h / view.scale} fill="url(#grid)" />
+
+        {/* 施工省略の枠 */}
+        {doc.regions.map((r) => (
+          <g key={r.id}>
+            <rect x={r.x} y={r.y} width={r.w} height={r.h} fill="none" stroke="#333" strokeWidth={1.2} strokeDasharray="12 4 3 4" />
+            <text x={r.x + r.w - 6} y={r.y + 14} fontSize={11} fontFamily={FONT} textAnchor="end" fill="#333">
+              {r.label}
+            </text>
+            <rect
+              className="ui hit-stroke"
+              x={r.x}
+              y={r.y}
+              width={r.w}
+              height={r.h}
+              fill="none"
+              stroke={isSel('region', r.id) ? 'rgba(37,99,235,0.45)' : 'transparent'}
+              strokeWidth={8}
+              onPointerDown={(e) => {
+                if (wireMode || tool.mode === 'place') return;
+                startMove(e, 'region', r.id, { x: r.x, y: r.y });
+              }}
+            />
+          </g>
+        ))}
+
+        {/* ボックス */}
+        {doc.boxes.map((b) => {
+          const hl = highlights.has(b.id);
+          const sel = isSel('box', b.id);
+          const common = {
+            fill: 'rgba(255,255,255,0.001)',
+            stroke: sel ? '#2563eb' : hl ? '#f97316' : '#222',
+            strokeWidth: sel || hl ? 2.5 : 1.6,
+            onPointerDown: (e: RPointerEvent) => {
+              if (wireMode || tool.mode === 'place') return; // 背景のクリックとして扱う
+              startMove(e, 'box', b.id, { x: b.x, y: b.y });
+            },
+          };
+          return (
+            <g key={b.id}>
+              {b.kind === 'joint' ? (
+                <circle cx={b.x} cy={b.y} r={b.size} {...common} />
+              ) : (
+                <rect x={b.x - b.size} y={b.y - b.size} width={b.size * 2} height={b.size * 2} {...common} />
+              )}
+              <text x={b.x + b.size * 0.75} y={b.y + b.size + 4} fontSize={13} fontFamily={FONT} fontWeight={700} fill="#222">
+                {b.label}
+              </text>
+              <text className="ui" x={b.x - b.size * 0.75} y={b.y + b.size + 4} fontSize={9} fontFamily={FONT} fill="#64748b" textAnchor="end">
+                {b.method === 'sleeve' ? 'スリーブ' : 'コネクタ'}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* スイッチボックス（グループ） */}
+        {groups.map(([name, g]) => (
+          <g key={name} className="ui" pointerEvents="none">
+            <rect x={g.x0 - 8} y={g.y0 - 8} width={g.x1 - g.x0 + 16} height={g.y1 - g.y0 + 16} rx={6} fill="none" stroke="#94a3b8" strokeDasharray="4 3" />
+            <text x={g.x0 - 8} y={g.y0 - 12} fontSize={9} fontFamily={FONT} fill="#64748b">
+              {name}
+            </text>
+          </g>
+        ))}
+
+        {/* 電線 */}
+        {doc.wires.map((w) => {
+          const a = epPos(doc, w.a);
+          const b = epPos(doc, w.b);
+          if (!a || !b) return null;
+          const pts = [a, ...w.points, b];
+          const d = `M ${pts.map((p) => `${p.x} ${p.y}`).join(' L ')}`;
+          const st = WIRE_STYLE[w.color];
+          const sel = isSel('wire', w.id);
+          const hl = highlights.has(w.id);
+          const mid = midpoint(pts);
+          return (
+            <g key={w.id}>
+              {(sel || hl) && (
+                <path className="ui" d={d} fill="none" stroke={sel ? 'rgba(37,99,235,0.35)' : 'rgba(249,115,22,0.5)'} strokeWidth={9} strokeLinejoin="round" />
+              )}
+              {st.outline && <path d={d} fill="none" stroke={st.outline} strokeWidth={4.2} strokeLinejoin="round" />}
+              <path d={d} fill="none" stroke={st.stroke} strokeWidth={w.size === '1.6' ? 2 : 2.8} strokeLinejoin="round" />
+              {props.showColorLabels && COLOR_LABEL[w.color] && (
+                <text x={mid.x + 4} y={mid.y - 4} fontSize={10} fontFamily={FONT} fill="#333">
+                  {COLOR_LABEL[w.color]}
+                </text>
+              )}
+              <path
+                className="ui hit-stroke"
+                d={d}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={10}
+                onPointerDown={(e) => {
+                  if (wireMode || tool.mode === 'place') return;
+                  e.stopPropagation();
+                  props.onSelect({ type: 'wire', id: w.id });
+                }}
+                onDoubleClick={(e) => onDoubleClickWire(e, w.id)}
+              />
+              {sel &&
+                w.points.map((p, i) => (
+                  <rect
+                    key={i}
+                    className="ui waypoint"
+                    x={p.x - 4}
+                    y={p.y - 4}
+                    width={8}
+                    height={8}
+                    fill="#fff"
+                    stroke="#2563eb"
+                    strokeWidth={1.5}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      dragRef.current = { t: 'waypoint', wireId: w.id, index: i, start: toWorld(e), orig: p, moved: false };
+                      props.onDragStart();
+                      capture(e);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      props.onCommit({
+                        ...doc,
+                        wires: doc.wires.map((x) => (x.id === w.id ? { ...x, points: x.points.filter((_, k) => k !== i) } : x)),
+                      });
+                    }}
+                  />
+                ))}
+            </g>
+          );
+        })}
+
+        {/* 器具 */}
+        {doc.devices.map((dv) => {
+          const bnd = deviceBounds(dv);
+          const sel = isSel('device', dv.id);
+          const hl = highlights.has(dv.id);
+          return (
+            <g key={dv.id}>
+              {(sel || hl) && (
+                <rect
+                  className="ui"
+                  x={bnd.x - 5}
+                  y={bnd.y - 5}
+                  width={bnd.w + 10}
+                  height={bnd.h + 10}
+                  rx={5}
+                  fill={sel ? 'rgba(37,99,235,0.08)' : 'rgba(249,115,22,0.12)'}
+                  stroke={sel ? '#2563eb' : '#f97316'}
+                  strokeWidth={1.5}
+                />
+              )}
+              <g
+                onPointerDown={(e) => {
+                  if (tool.mode === 'place') return;
+                  startMove(e, 'device', dv.id, { x: dv.x, y: dv.y });
+                }}
+                style={{ cursor: 'move' }}
+              >
+                <DeviceBody device={dv} />
+              </g>
+              {dv.label && (
+                <text x={bnd.x + bnd.w + 3} y={bnd.y + 8} fontSize={13} fontFamily={FONT} fontWeight={700} fill="#222">
+                  {dv.label}
+                </text>
+              )}
+              {terminalDefs(dv).map((t) => {
+                const p = terminalPos(dv, t.id);
+                if (!p) return null;
+                const ep = { device: dv.id, terminal: t.id };
+                const showLabel = DEVICE_DEFS[dv.kind].category !== '電源' && DEVICE_DEFS[dv.kind].category !== '端子台' && !['a', 'b'].includes(t.id) && !dv.kind.startsWith('switch');
+                const lp = labelPos(dv, p);
+                return (
+                  <g key={t.id}>
+                    <circle cx={p.x} cy={p.y} r={3} fill="#fff" stroke="#222" strokeWidth={1.2} />
+                    {showLabel && (
+                      <text x={lp.x} y={lp.y} fontSize={8} fontFamily={FONT} fill="#475569" textAnchor="middle" dominantBaseline="central">
+                        {t.id}
+                      </text>
+                    )}
+                    <circle
+                      className={`ui term-hit${draft && sameEp(draft.from, ep) ? ' active' : ''}`}
+                      cx={p.x}
+                      cy={p.y}
+                      r={7}
+                      onPointerDown={(e) => {
+                        if (!wireMode) {
+                          if (tool.mode === 'place') return;
+                          startMove(e, 'device', dv.id, { x: dv.x, y: dv.y });
+                          return;
+                        }
+                        e.stopPropagation();
+                        clickEndpoint(ep);
+                      }}
+                    >
+                      <title>{`${DEVICE_DEFS[dv.kind].name} ${dv.label} の端子 ${t.id}`}</title>
+                    </circle>
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })}
+
+        {/* 接続点 */}
+        {doc.joints.map((j) => {
+          const sel = isSel('joint', j.id);
+          const hl = highlights.has(j.id);
+          const active = draft && 'joint' in draft.from && draft.from.joint === j.id;
+          return (
+            <g key={j.id}>
+              {(sel || hl || active) && <circle className="ui" cx={j.x} cy={j.y} r={9} fill={sel || active ? 'rgba(37,99,235,0.25)' : 'rgba(249,115,22,0.35)'} />}
+              {j.method === 'connector' ? (
+                <>
+                  <rect x={j.x - 5} y={j.y - 5} width={10} height={10} fill="#fff" stroke="#222" strokeWidth={1.2} />
+                  <circle cx={j.x} cy={j.y} r={2.8} fill="#222" />
+                </>
+              ) : (
+                <circle cx={j.x} cy={j.y} r={4.2} fill="#222" />
+              )}
+              {j.method === 'sleeve' && j.mark && (
+                <text x={j.x + 6} y={j.y - 7} fontSize={9} fontFamily={FONT} fill="#1d4ed8">
+                  {j.mark}
+                </text>
+              )}
+              <circle
+                className="ui term-hit"
+                cx={j.x}
+                cy={j.y}
+                r={8}
+                onPointerDown={(e) => {
+                  if (wireMode) {
+                    e.stopPropagation();
+                    clickEndpoint({ joint: j.id });
+                    return;
+                  }
+                  if (tool.mode === 'place') return;
+                  startMove(e, 'joint', j.id, { x: j.x, y: j.y });
+                }}
+              />
+            </g>
+          );
+        })}
+
+        {/* 描きかけの電線 */}
+        {draft && draftFrom && (
+          <path
+            className="ui"
+            d={`M ${[draftFrom, ...draft.points, cursor].map((p) => `${p.x} ${p.y}`).join(' L ')}`}
+            fill="none"
+            stroke={props.wireColor === 'white' ? '#8a8a8a' : WIRE_STYLE[props.wireColor].stroke}
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            pointerEvents="none"
+          />
+        )}
+      </svg>
+      <div className="canvas-hud">
+        <button type="button" onClick={fit} title="全体を表示">
+          全体表示
+        </button>
+        <span>{Math.round(view.scale * 100)}%</span>
+        {wireMode && <span className="hint">{draft ? 'つなぐ先の端子・接続点をクリック（ボックスの中なら接続点を作る、外なら折れ点）。Esc で取り消し' : '端子か接続点をクリックして配線を始める（ボックスの中の空きをクリックすると接続点を作る）'}</span>}
+        {tool.mode === 'place' && <span className="hint">置く場所をクリック</span>}
+      </div>
+    </div>
+  );
+}
+
+function midpoint(pts: Point[]): Point {
+  if (pts.length === 2) return { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+  return pts[Math.floor(pts.length / 2)];
+}
+
+function distToSeg(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = dx * dx + dy * dy;
+  const t = len === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len));
+  const x = a.x + t * dx;
+  const y = a.y + t * dy;
+  return Math.hypot(p.x - x, p.y - y);
+}
+
+/** 端子名を、端子から器具の外側へ少しずらした位置に置く */
+function labelPos(device: Device, p: Point): Point {
+  const dx = p.x - device.x;
+  const dy = p.y - device.y;
+  if (Math.abs(dy) >= Math.abs(dx)) return { x: p.x + (dx >= 0 ? 7 : -7), y: p.y + Math.sign(dy) * 7 };
+  return { x: p.x + Math.sign(dx) * 8, y: p.y - 7 };
+}
