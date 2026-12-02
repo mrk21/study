@@ -11,8 +11,15 @@ interface Props {
 }
 
 function RefView({ file, onRemove }: { file: RefFile; onRemove(): void }) {
-  const url = useMemo(() => refUrl(file), [file]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  // URL の作成と解放を同じ effect で行う。useMemo で作ると、StrictMode の「外して付け直す」で
+  // 解放だけが走り、リンクと表示が解放済みの URL を指したままになる。
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const u = refUrl(file);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [file]);
+  if (!url) return null;
   return (
     <div className="ref-item">
       <div className="row between">
