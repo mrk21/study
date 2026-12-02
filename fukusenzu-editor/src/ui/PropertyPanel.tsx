@@ -25,7 +25,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
           <li>「配線」（W）：端子 → 端子・接続点の順にクリック。ボックスの中の空きをクリックすると接続点を作る</li>
           <li>電線の色：1 黒、2 白、3 赤、4 緑、5 色問わず</li>
           <li>R：器具を回転、Delete：削除、Ctrl+Z / Ctrl+Y：元に戻す / やり直す</li>
-          <li>電線をダブルクリックで折れ点を追加、折れ点をダブルクリックで削除</li>
+          <li>折れ点：電線を選ぶと線分の真ん中に ＋ が出る。＋ をドラッグで追加、□ をドラッグで移動、□ のダブルクリックか右クリックで削除（電線のダブルクリックでも追加）</li>
           <li>ホイールで拡大縮小、空いたところをドラッグでスクロール</li>
         </ul>
       </div>
@@ -247,6 +247,9 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
             ))}
           </select>
         </label>
+        <p className="small muted">
+          折れ点 {w.points.length} 個。図の ＋ をドラッグで追加、□ をドラッグで移動、□ のダブルクリックか右クリックで削除。隣の点と縦か横がそろう近くでは、そろえて止まる。
+        </p>
         <div className="row">
           <button type="button" onClick={() => onCommit(orthogonalize(doc, w.id))}>
             L 字に整える

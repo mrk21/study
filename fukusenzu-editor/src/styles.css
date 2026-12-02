@@ -194,6 +194,12 @@ textarea {
 .waypoint {
   cursor: move;
 }
+.wp-add {
+  cursor: copy;
+}
+.wp-add:hover circle {
+  fill: #dbeafe;
+}
 .canvas-hud {
   position: absolute;
   left: 8px;

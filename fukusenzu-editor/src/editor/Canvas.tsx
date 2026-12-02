@@ -40,7 +40,8 @@ type Drag =
       jointOrig: Map<string, Point>;
       moved: boolean;
     }
-  | { t: 'waypoint'; wireId: string; index: number; start: Point; orig: Point; moved: boolean };
+  // inserted：＋ から足したばかりの折れ点（動かさずに離しても、クリックとして数えない）
+  | { t: 'waypoint'; wireId: string; index: number; start: Point; orig: Point; moved: boolean; inserted: boolean };
 
 interface Draft {
   from: Endpoint;
@@ -57,6 +58,9 @@ export function Canvas(props: Props) {
   const [cursor, setCursor] = useState<Point>({ x: 0, y: 0 });
   const [draft, setDraft] = useState<Draft | null>(null);
   const dragRef = useRef<Drag | null>(null);
+  // 折れ点のダブルクリックは自前で数える。押した時点で svg がポインタを捕まえるので、
+  // dblclick イベントは折れ点ではなく svg に届く。
+  const lastTapRef = useRef<{ wireId: string; index: number; t: number } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -230,7 +234,19 @@ export function Canvas(props: Props) {
     if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3 / view.scale) return;
     d.moved = true;
     if (d.t === 'waypoint') {
-      const np = snapP({ x: d.orig.x + dx, y: d.orig.y + dy }, 5);
+      const w = doc.wires.find((x) => x.id === d.wireId);
+      const a = w && epPos(doc, w.a);
+      const b = w && epPos(doc, w.b);
+      if (!w || !a || !b) return;
+      // 隣の点（端子・接続点・折れ点）と縦か横がそろう近くでは、そろえる。L 字を作りやすくするため。
+      const pts = [a, ...w.points, b];
+      const raw = { x: d.orig.x + dx, y: d.orig.y + dy };
+      const np = snapP(raw, 5);
+      const tol = 8 / view.scale;
+      for (const n of [pts[d.index], pts[d.index + 2]]) {
+        if (Math.abs(raw.x - n.x) < tol) np.x = n.x;
+        if (Math.abs(raw.y - n.y) < tol) np.y = n.y;
+      }
       props.onReplace({
         ...doc,
         wires: doc.wires.map((w) => (w.id === d.wireId ? { ...w, points: w.points.map((q, i) => (i === d.index ? np : q)) } : w)),
@@ -268,6 +284,19 @@ export function Canvas(props: Props) {
       if (!d.moved) clickBackground(d.world);
       return;
     }
+    if (d.t === 'waypoint' && !d.moved && !d.inserted) {
+      // 動かさずに離した：2 回続けば削除
+      props.onDragEnd();
+      const now = performance.now();
+      const last = lastTapRef.current;
+      if (last && last.wireId === d.wireId && last.index === d.index && now - last.t < 400) {
+        lastTapRef.current = null;
+        removeWaypoint(d.wireId, d.index);
+      } else {
+        lastTapRef.current = { wireId: d.wireId, index: d.index, t: now };
+      }
+      return;
+    }
     if (d.t === 'move' && d.target === 'joint' && d.moved) {
       // 接続点を動かしたら、入っているボックスを付け直す
       const j = doc.joints.find((x) => x.id === d.id);
@@ -282,6 +311,40 @@ export function Canvas(props: Props) {
       }
     }
     props.onDragEnd();
+  };
+
+  const removeWaypoint = (wireId: string, index: number) => {
+    props.onCommit({
+      ...doc,
+      wires: doc.wires.map((x) => (x.id === wireId ? { ...x, points: x.points.filter((_, k) => k !== index) } : x)),
+    });
+  };
+
+  const startWaypointDrag = (e: RPointerEvent, wireId: string, index: number, p: Point) => {
+    e.stopPropagation();
+    if (e.button === 2) {
+      removeWaypoint(wireId, index);
+      return;
+    }
+    if (e.button !== 0) return;
+    dragRef.current = { t: 'waypoint', wireId, index, start: toWorld(e), orig: p, moved: false, inserted: false };
+    props.onDragStart();
+    capture(e);
+  };
+
+  /** 線分の真ん中の ＋ を押したとき：そこに折れ点を足して、そのままドラッグする（元に戻すと 1 回で消える） */
+  const startInsert = (e: RPointerEvent, wireId: string, index: number, p: Point) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    props.onDragStart();
+    const np = snapP(p, 5);
+    props.onReplace({
+      ...doc,
+      wires: doc.wires.map((x) => (x.id === wireId ? { ...x, points: [...x.points.slice(0, index), np, ...x.points.slice(index)] } : x)),
+    });
+    // orig は格子に合わせる前の位置にする（合わせた分だけ、縦横そろえの判定がずれないように）
+    dragRef.current = { t: 'waypoint', wireId, index, start: toWorld(e), orig: p, moved: false, inserted: true };
+    capture(e);
   };
 
   const onDoubleClickWire = (e: React.MouseEvent, wireId: string) => {
@@ -448,6 +511,20 @@ export function Canvas(props: Props) {
                 onDoubleClick={(e) => onDoubleClickWire(e, w.id)}
               />
               {sel &&
+                !wireMode &&
+                pts.slice(0, -1).map((p, i) => {
+                  const q = pts[i + 1];
+                  if (Math.hypot(q.x - p.x, q.y - p.y) < 24) return null; // 短い線分には出さない
+                  const m = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+                  return (
+                    <g key={`add${i}`} className="ui wp-add" onPointerDown={(e) => startInsert(e, w.id, i, m)}>
+                      <circle cx={m.x} cy={m.y} r={5.5} fill="#fff" stroke="#2563eb" strokeWidth={1.2} />
+                      <path d={`M ${m.x - 3} ${m.y} H ${m.x + 3} M ${m.x} ${m.y - 3} V ${m.y + 3}`} stroke="#2563eb" strokeWidth={1.3} />
+                      <title>ドラッグで折れ点を足す</title>
+                    </g>
+                  );
+                })}
+              {sel &&
                 w.points.map((p, i) => (
                   <rect
                     key={i}
@@ -459,20 +536,10 @@ export function Canvas(props: Props) {
                     fill="#fff"
                     stroke="#2563eb"
                     strokeWidth={1.5}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      dragRef.current = { t: 'waypoint', wireId: w.id, index: i, start: toWorld(e), orig: p, moved: false };
-                      props.onDragStart();
-                      capture(e);
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      props.onCommit({
-                        ...doc,
-                        wires: doc.wires.map((x) => (x.id === w.id ? { ...x, points: x.points.filter((_, k) => k !== i) } : x)),
-                      });
-                    }}
-                  />
+                    onPointerDown={(e) => startWaypointDrag(e, w.id, i, p)}
+                  >
+                    <title>ドラッグで動かす。ダブルクリックか右クリックで消す</title>
+                  </rect>
                 ))}
             </g>
           );
