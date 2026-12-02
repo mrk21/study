@@ -1,4 +1,4 @@
-// 複線図を描く SVG キャンバス。ドラッグで移動、ホイールで拡大縮小、空いたところのドラッグでスクロール。
+// 複線図を描く SVG キャンバス。ドラッグで移動、縦ホイールで拡大縮小、横ホイールで横スクロール、空いたところのドラッグでスクロール。
 // 配線モードでは、端子か接続点をクリックして始め、もう一方の端子か接続点をクリックして終える。
 // ボックスの中の空いたところをクリックすると、そこに接続点を作ってつなぐ。ボックスの外をクリックすると折れ点になる。
 
@@ -111,6 +111,13 @@ export function Canvas(props: Props) {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const v = viewRef.current;
+      // 横ホイール（チルト）は横スクロールにする。縦ホイールだけで拡大縮小する。
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const px = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaMode === 2 ? e.deltaX * svg.clientWidth : e.deltaX;
+        setView({ ...v, x: v.x + px / v.scale });
+        return;
+      }
+      if (e.deltaY === 0) return;
       const r = svg.getBoundingClientRect();
       const cx = e.clientX - r.left;
       const cy = e.clientY - r.top;
