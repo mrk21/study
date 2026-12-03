@@ -513,3 +513,14 @@ table.cables td:nth-child(4) {
   font-size: 13px;
   line-height: 1.6;
 }
+.block-terms {
+  margin: 8px 0;
+}
+.term-row .row > input {
+  flex: 1;
+  margin: 2px 0;
+}
+.error-text {
+  color: var(--danger);
+  margin: 0 0 4px;
+}

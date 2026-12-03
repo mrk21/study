@@ -1,10 +1,21 @@
-import type { Doc, JoinMethod, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import { useEffect, useState } from 'react';
+import type { Device, Doc, JoinMethod, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
 import { DEVICE_DEFS, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
 import { endpointName } from '../model/check.ts';
 import type { Selection } from '../editor/editorTypes.ts';
-import { orthogonalize, recommendFor, updateItem, wiresAtJoint } from '../editor/docOps.ts';
+import {
+  addTerminal,
+  orthogonalize,
+  recommendFor,
+  removeTerminal,
+  renameTerminal,
+  terminalNameError,
+  updateItem,
+  wiresAtJoint,
+  wiresAtTerminal,
+} from '../editor/docOps.ts';
 
 interface Props {
   doc: Doc;
@@ -41,7 +52,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
     return (
       <div className="panel-body">
         <h4>{def.name}</h4>
-        <p className="muted small">{def.desc}</p>
+        <p className="muted small">{d.kind === 'block' ? 'ほかに当てはまらない端子台。端子の数と名前は下で変える。回路チェックでは内部の動作を考えない。' : def.desc}</p>
         <label>
           記号（イ、ロ…）
           <input value={d.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：イ" />
@@ -68,22 +79,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
             </select>
           </label>
         )}
-        {d.kind === 'block' && (
-          <label>
-            端子名（カンマ区切り）
-            <input
-              value={(d.terminals ?? []).join(',')}
-              onChange={(e) =>
-                set({
-                  terminals: e.target.value
-                    .split(/[,、]/)
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-            />
-          </label>
-        )}
+        {d.kind === 'block' && <BlockTerminals doc={doc} device={d} onCommit={onCommit} />}
         <label>
           向き
           <select value={d.rotation} onChange={(e) => set({ rotation: Number(e.target.value) as Rotation })}>
@@ -93,7 +89,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
             <option value={270}>270°</option>
           </select>
         </label>
-        <p className="muted small">端子：{terminalDefs(d).map((t) => t.id).join('、')}</p>
+        {d.kind !== 'block' && <p className="muted small">端子：{terminalDefs(d).map((t) => t.id).join('、')}</p>}
         <div className="row">
           <button type="button" onClick={onRotate}>
             回転（R）
@@ -291,6 +287,69 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
       <button type="button" className="danger" onClick={onDelete}>
         削除
       </button>
+    </div>
+  );
+}
+
+/** 汎用の端子台の端子の一覧。名前を変えると、つながっている電線も付いてくる */
+function BlockTerminals({ doc, device, onCommit }: { doc: Doc; device: Device; onCommit(doc: Doc): void }) {
+  const names = terminalDefs(device).map((t) => t.id);
+  return (
+    <div className="block-terms">
+      <span className="small">端子（図の上から順）</span>
+      {names.map((n, i) => {
+        const wires = wiresAtTerminal(doc, device.id, n);
+        return (
+          <TerminalRow
+            key={`${device.id}:${i}`}
+            name={n}
+            others={names.filter((_, k) => k !== i)}
+            removeTitle={names.length <= 1 ? '最後の端子は外せません' : wires > 0 ? `端子 ${n} を外す（つながっている電線 ${wires} 本も消える。Ctrl+Z で戻せる）` : `端子 ${n} を外す`}
+            canRemove={names.length > 1}
+            onRename={(v) => onCommit(renameTerminal(doc, device.id, i, v))}
+            onRemove={() => onCommit(removeTerminal(doc, device.id, i))}
+          />
+        );
+      })}
+      <button type="button" onClick={() => onCommit(addTerminal(doc, device.id))}>
+        ＋ 端子を足す
+      </button>
+    </div>
+  );
+}
+
+function TerminalRow(props: {
+  name: string;
+  others: string[];
+  canRemove: boolean;
+  removeTitle: string;
+  onRename(name: string): void;
+  onRemove(): void;
+}) {
+  // 入力中の文字。使える名前になった時点で確定し（電線も付け替える）、使えない間は図を変えない。
+  const [draft, setDraft] = useState(props.name);
+  useEffect(() => setDraft(props.name), [props.name]);
+  const error = draft.trim() === props.name ? undefined : terminalNameError(draft, props.others);
+  return (
+    <div className="term-row">
+      <div className="row">
+        <input
+          value={draft}
+          aria-label="端子名"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (!terminalNameError(e.target.value, props.others)) props.onRename(e.target.value);
+          }}
+          onBlur={() => setDraft(props.name)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur();
+          }}
+        />
+        <button type="button" className="small-btn" disabled={!props.canRemove} title={props.removeTitle} onClick={props.onRemove}>
+          −
+        </button>
+      </div>
+      {error && <p className="small error-text">{error}（このままだと元の「{props.name}」に戻る）</p>}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 import type { Box, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
 import { isJointEp, newId } from '../model/types.ts';
-import { terminalPos } from '../model/devices.ts';
+import { terminalDefs, terminalPos } from '../model/devices.ts';
 import { recommendSleeve } from '../model/sleeve.ts';
 import type { Selection } from './editorTypes.ts';
 
@@ -32,6 +32,66 @@ export function boxAt(doc: Doc, p: Point): Box | undefined {
 }
 
 const touches = (w: Wire, pred: (ep: Endpoint) => boolean) => pred(w.a) || pred(w.b);
+
+// ---------------------------------------------------------------- 汎用の端子台の端子
+// 電線は端子を名前で指すので、名前を変えたら電線の端も付け替える。
+
+const isTerm = (deviceId: string, name: string) => (ep: Endpoint) => !isJointEp(ep) && ep.device === deviceId && ep.terminal === name;
+
+function blockNames(doc: Doc, deviceId: string): string[] | undefined {
+  const d = doc.devices.find((x) => x.id === deviceId);
+  return d && d.kind === 'block' ? terminalDefs(d).map((t) => t.id) : undefined;
+}
+
+/** 端子名として使えないとき、その理由を返す。使えるなら undefined */
+export function terminalNameError(name: string, others: string[]): string | undefined {
+  const n = name.trim();
+  if (!n) return '名前を入れてください';
+  if (n.includes('.')) return '「.」は使えません';
+  if (others.includes(n)) return '同じ名前の端子があります';
+  return undefined;
+}
+
+export function renameTerminal(doc: Doc, deviceId: string, index: number, name: string): Doc {
+  const names = blockNames(doc, deviceId);
+  const n = name.trim();
+  if (!names || index >= names.length || names[index] === n) return doc;
+  if (terminalNameError(n, names.filter((_, i) => i !== index))) return doc;
+  const old = names[index];
+  const match = isTerm(deviceId, old);
+  const fix = (ep: Endpoint): Endpoint => (match(ep) ? { device: deviceId, terminal: n } : ep);
+  return {
+    ...doc,
+    devices: doc.devices.map((d) => (d.id === deviceId ? { ...d, terminals: names.map((x, i) => (i === index ? n : x)) } : d)),
+    wires: doc.wires.map((w) => (touches(w, match) ? { ...w, a: fix(w.a), b: fix(w.b) } : w)),
+  };
+}
+
+/** 端子を末尾に足す。名前は、まだ使っていない一番小さい番号 */
+export function addTerminal(doc: Doc, deviceId: string): Doc {
+  const names = blockNames(doc, deviceId);
+  if (!names) return doc;
+  let k = 1;
+  while (names.includes(String(k))) k++;
+  return { ...doc, devices: doc.devices.map((d) => (d.id === deviceId ? { ...d, terminals: [...names, String(k)] } : d)) };
+}
+
+/** 端子を外す。つながっている電線も消す。最後の 1 つは外さない */
+export function removeTerminal(doc: Doc, deviceId: string, index: number): Doc {
+  const names = blockNames(doc, deviceId);
+  if (!names || names.length <= 1 || index >= names.length) return doc;
+  const match = isTerm(deviceId, names[index]);
+  return {
+    ...doc,
+    devices: doc.devices.map((d) => (d.id === deviceId ? { ...d, terminals: names.filter((_, i) => i !== index) } : d)),
+    wires: doc.wires.filter((w) => !touches(w, match)),
+  };
+}
+
+export function wiresAtTerminal(doc: Doc, deviceId: string, name: string): number {
+  const match = isTerm(deviceId, name);
+  return doc.wires.filter((w) => touches(w, match)).length;
+}
 
 export function deleteSelection(doc: Doc, sel: Selection): Doc {
   if (!sel) return doc;

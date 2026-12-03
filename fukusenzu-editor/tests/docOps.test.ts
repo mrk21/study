@@ -1,0 +1,54 @@
+// 汎用の端子台の端子を足す・外す・名前を変える操作のテスト
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Doc } from '../src/model/types.ts';
+import { emptyDoc } from '../src/model/types.ts';
+import { addTerminal, removeTerminal, renameTerminal, terminalNameError } from '../src/editor/docOps.ts';
+
+function docWithBlock(): Doc {
+  return {
+    ...emptyDoc(),
+    devices: [
+      { id: 'tb', kind: 'block', label: '', x: 0, y: 0, rotation: 0, terminals: ['1', '2', '3'] },
+      { id: 'src', kind: 'source100', label: '', x: -100, y: 0, rotation: 0 },
+    ],
+    wires: [
+      { id: 'w1', a: { device: 'src', terminal: 'L' }, b: { device: 'tb', terminal: '1' }, color: 'black', size: '1.6', points: [] },
+      { id: 'w2', a: { device: 'tb', terminal: '3' }, b: { device: 'src', terminal: 'N' }, color: 'white', size: '1.6', points: [] },
+    ],
+  };
+}
+
+const terms = (doc: Doc) => doc.devices.find((d) => d.id === 'tb')!.terminals;
+
+test('名前を変えると、つながっている電線も新しい名前を指す', () => {
+  const doc = renameTerminal(docWithBlock(), 'tb', 2, ' L1 ');
+  assert.deepEqual(terms(doc), ['1', '2', 'L1']);
+  assert.deepEqual(doc.wires.find((w) => w.id === 'w2')!.a, { device: 'tb', terminal: 'L1' });
+  assert.deepEqual(doc.wires.find((w) => w.id === 'w1')!.b, { device: 'tb', terminal: '1' });
+});
+
+test('空・重複・「.」を含む名前には変えない', () => {
+  const base = docWithBlock();
+  for (const bad of ['', '  ', '2', 'a.b']) assert.equal(renameTerminal(base, 'tb', 0, bad), base, bad);
+  assert.equal(terminalNameError('2', ['1', '2']), '同じ名前の端子があります');
+});
+
+test('足すと、使っていない一番小さい番号が末尾に付く', () => {
+  const doc = addTerminal(renameTerminal(docWithBlock(), 'tb', 0, '4'), 'tb');
+  assert.deepEqual(terms(doc), ['4', '2', '3', '1']);
+});
+
+test('外すと、その端子の電線だけ消え、最後の 1 つは外せない', () => {
+  let doc = removeTerminal(docWithBlock(), 'tb', 2);
+  assert.deepEqual(terms(doc), ['1', '2']);
+  assert.deepEqual(doc.wires.map((w) => w.id), ['w1']);
+  doc = removeTerminal(removeTerminal(doc, 'tb', 1), 'tb', 0);
+  assert.deepEqual(terms(doc), ['1']);
+});
+
+test('端子名を持たない端子台（既定の 1、2、3）でも動く', () => {
+  const base = docWithBlock();
+  base.devices[0] = { ...base.devices[0], terminals: undefined };
+  assert.deepEqual(terms(addTerminal(base, 'tb')), ['1', '2', '3', '4']);
+});
