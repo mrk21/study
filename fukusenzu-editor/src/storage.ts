@@ -5,6 +5,7 @@ import type { Doc } from './model/types.ts';
 import { emptyDoc } from './model/types.ts';
 import { DEVICE_DEFS, migrateDevice } from './model/devices.ts';
 import { migrateSubBlocks } from './model/substitute.ts';
+import { normalizeMixed } from './model/joinRule.ts';
 
 const PREFIX = 'fukusenzu-editor:';
 export const INDEX_KEY = `${PREFIX}docs`;
@@ -35,7 +36,10 @@ export function normalizeDoc(raw: unknown): Doc | null {
     devices,
     wires,
     version: 1,
-    boxes: d.boxes ?? [],
+    boxes: (d.boxes ?? []).map(({ mixed, ...b }) => {
+      const m = normalizeMixed(mixed);
+      return m ? { ...b, mixed: m } : b;
+    }),
     joints: d.joints ?? [],
     cables: d.cables ?? [],
     regions: d.regions ?? [],

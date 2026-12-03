@@ -26,6 +26,10 @@ import { BREAKER_POLES, DEVICE_KINDS, OUTLET_EARTHS, OUTLET_RATINGS, WIRE_COLORS
 import { SUBSTITUTABLE } from './substitute.ts';
 import { hasTerminal, isBreakerKind } from './devices.ts';
 import { recommendSleeve } from './sleeve.ts';
+import { expectedMethod, normalizeMixed } from './joinRule.ts';
+
+const aiMixed = (b: AiBox) =>
+  normalizeMixed(b.mixed === 'count' ? { by: 'count', count: b.mixedCount } : b.mixed ? { by: b.mixed } : undefined);
 
 export interface AiDevice {
   id: string;
@@ -51,12 +55,16 @@ export interface AiBox {
   x: number;
   y: number;
   method: JoinMethod;
+  /** 同じボックスの中で接続方法を分ける条件。count＝mixedCount 本の接続箇所、source＝電源からの電線との接続箇所を、method でないほうにする。free＝接続点ごと */
+  mixed?: 'count' | 'source' | 'free';
+  mixedCount?: number;
 }
 
 export interface AiJoint {
   id: string;
   box: string;
   purpose?: string;
+  method?: JoinMethod;
   sleeve?: SleeveSize;
   mark?: SleeveMark;
 }
@@ -137,6 +145,8 @@ export const AI_DOC_SCHEMA = {
           x: num,
           y: num,
           method: { type: 'string', enum: ['sleeve', 'connector'] },
+          mixed: { type: 'string', enum: ['count', 'source', 'free'] },
+          mixedCount: { type: 'integer', enum: [2, 3, 4, 5, 6] },
         },
         required: ['id', 'kind', 'label', 'x', 'y', 'method'],
       },
@@ -149,6 +159,7 @@ export const AI_DOC_SCHEMA = {
           id: str,
           box: str,
           purpose: str,
+          method: { type: 'string', enum: ['sleeve', 'connector'] },
           sleeve: { type: 'string', enum: ['小', '中', '大'] },
           mark: { type: 'string', enum: ['○', '小', '中', '大'] },
         },
@@ -273,10 +284,13 @@ export function toAiDoc(doc: Doc): { ai: AiDoc; ids: IdMap } {
       x: b.x,
       y: b.y,
       method: b.method,
+      ...(b.mixed ? { mixed: b.mixed.by } : {}),
+      ...(b.mixed?.by === 'count' ? { mixedCount: b.mixed.count } : {}),
     })),
     joints: doc.joints.map((j) => ({
       id: toShort.get(j.id) as string,
       box: j.box ? (toShort.get(j.box) ?? '') : '',
+      method: j.method,
       ...(j.method === 'sleeve' && j.sleeve ? { sleeve: j.sleeve } : {}),
       ...(j.method === 'sleeve' && j.mark ? { mark: j.mark } : {}),
     })),
@@ -367,9 +381,11 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
       y: snap(b.y, 300),
       size: b.kind === 'outlet' ? 55 : 65,
       method: b.method === 'connector' ? 'connector' : 'sleeve',
+      ...(aiMixed(b) ? { mixed: aiMixed(b) } : {}),
     });
   }
   const jointIds = new Set<string>();
+  const givenMethod = new Set<string>();
   for (const j of ai.joints ?? []) {
     if (!j || typeof j.id !== 'string' || jointIds.has(j.id) || deviceIds.has(j.id) || boxIds.has(j.id)) {
       warnings.push(`接続点を読み飛ばしました：${JSON.stringify(j)}`);
@@ -378,12 +394,12 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
     jointIds.add(j.id);
     const box = doc.boxes.find((b) => b.id === j.box);
     if (!box) warnings.push(`接続点 ${j.id} のボックス ${j.box} がありません。`);
-    const joint: Joint = { id: j.id, x: 0, y: 0, method: box?.method ?? 'sleeve' };
+    const given = j.method === 'sleeve' || j.method === 'connector' ? j.method : undefined;
+    if (given) givenMethod.add(j.id);
+    const joint: Joint = { id: j.id, x: 0, y: 0, method: given ?? box?.method ?? 'sleeve' };
     if (box) joint.box = box.id;
-    if (joint.method === 'sleeve') {
-      if (j.sleeve) joint.sleeve = j.sleeve;
-      if (j.mark) joint.mark = j.mark;
-    }
+    if (j.sleeve) joint.sleeve = j.sleeve;
+    if (j.mark) joint.mark = j.mark;
     doc.joints.push(joint);
   }
   for (const box of doc.boxes) arrangeJoints(box, doc.joints.filter((j) => j.box === box.id));
@@ -421,6 +437,18 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
       points: [],
     };
     doc.wires.push(wire);
+  }
+  // 接続方法の指定がない接続点は、ボックスの施工条件（本数・電源からの電線で分けるとき）で決める
+  for (const j of doc.joints) {
+    const box = doc.boxes.find((b) => b.id === j.box);
+    if (!box || givenMethod.has(j.id)) continue;
+    const want = expectedMethod(doc, box, j.id);
+    if (want) j.method = want;
+  }
+  for (const j of doc.joints) {
+    if (j.method === 'sleeve') continue;
+    delete j.sleeve;
+    delete j.mark;
   }
   // スリーブの指定がない接続点は、表から選んでおく
   for (const j of doc.joints) {

@@ -10,6 +10,7 @@ import type { SimSpec, SwitchState } from './devices.ts';
 import { DEVICE_DEFS, hasTerminal, simSpec, terminalDefs, throughPairs } from './devices.ts';
 import { expandSubstitutes } from './substitute.ts';
 import { describeSizes, recommendSleeve } from './sleeve.ts';
+import { expectedMethod, METHOD_NAME, ruleText, touchesSource } from './joinRule.ts';
 
 export type IssueLevel = 'error' | 'warning' | 'info';
 
@@ -361,14 +362,17 @@ function checkJoints(ctx: Ctx): void {
     const box = j.box ? ctx.doc.boxes.find((b) => b.id === j.box) : undefined;
     if (!box) {
       add(ctx, 'warning', 'joint-outside', '接続点がボックスの外にあります。電線の接続はボックスの中で行います。', [j.id]);
-    } else if (box.method !== j.method) {
-      add(
-        ctx,
-        'warning',
-        'joint-method',
-        `ボックス ${box.label} は${box.method === 'sleeve' ? 'リングスリーブ' : '差込形コネクタ'}の指定ですが、この接続点は${j.method === 'sleeve' ? 'リングスリーブ' : '差込形コネクタ'}になっています。`,
-        [j.id, box.id],
-      );
+    } else {
+      const want = expectedMethod(ctx.doc, box, j.id);
+      if (want && want !== j.method) {
+        const why =
+          box.mixed?.by === 'count'
+            ? `なので、この接続点（${wires.length} 本）は${METHOD_NAME[want]}です。今は`
+            : box.mixed?.by === 'source'
+              ? `なので、この接続点（電源からの電線${touchesSource(ctx.doc, j.id) ? 'あり' : 'なし'}）は${METHOD_NAME[want]}です。今は`
+              : 'ですが、この接続点は';
+        add(ctx, 'warning', 'joint-method', `ボックス ${box.label} は「${ruleText(box)}」の指定${why}${METHOD_NAME[j.method]}になっています。`, [j.id, box.id]);
+      }
     }
     if (wires.length === 0) {
       add(ctx, 'warning', 'joint-empty', '電線がつながっていない接続点があります。', [j.id]);

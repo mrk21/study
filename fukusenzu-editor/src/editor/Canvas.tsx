@@ -10,6 +10,7 @@ import { newId, sameEp } from '../model/types.ts';
 import type { Selection, Tool } from './editorTypes.ts';
 import { DeviceBody, FONT, WIRE_STYLE, deviceBounds } from './symbols.tsx';
 import { addJoint, addWire, boxAt, contentBounds, epPos, snap, snapP, stackSnap } from './docOps.ts';
+import { ruleShort } from '../model/joinRule.ts';
 
 interface Props {
   doc: Doc;
@@ -468,7 +469,7 @@ export function Canvas(props: Props) {
                 {b.label}
               </text>
               <text className="ui" x={b.x - b.size * 0.75} y={b.y + b.size + 4} fontSize={9} fontFamily={FONT} fill="#64748b" textAnchor="end">
-                {b.method === 'sleeve' ? 'スリーブ' : 'コネクタ'}
+                {ruleShort(b)}
               </text>
             </g>
           );

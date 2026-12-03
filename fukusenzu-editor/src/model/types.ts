@@ -97,9 +97,18 @@ export interface Box {
   y: number;
   /** 丸なら半径、四角なら幅の半分 */
   size: number;
-  /** 施工条件で決まる、この箱の中の接続方法 */
+  /** 施工条件で決まる、この箱の中の接続方法（mixed があるときは「その他の接続箇所」の方法） */
   method: JoinMethod;
+  /** 同じ箱の中で接続方法を分けるとき、もう一方の方法にする接続箇所（R8 上期 No.5・8・10・11） */
+  mixed?: MixedRule;
 }
+
+/**
+ * - count：電線が count 本の接続箇所（例：「4 本の接続箇所は差込形コネクタ、その他はリングスリーブ」）
+ * - source：電源からの電線との接続箇所（例：「電源側電線との接続箇所はリングスリーブ、その他は差込形コネクタ」）
+ * - free：接続点ごとに選ぶ（チェックしない）
+ */
+export type MixedRule = { by: 'count'; count: number } | { by: 'source' } | { by: 'free' };
 
 /** 接続点。1 つの接続点に、接続材（リングスリーブか差込形コネクタ）を 1 個使う */
 export interface Joint {

@@ -48,7 +48,11 @@ const FORMAT = `# 複線図の JSON
   同じスイッチボックス（取付枠）に入るスイッチ・コンセントは、group に同じ名前（例：S1）を付ける。
 - boxes：ボックス。id は b1, b2…。kind は joint（ジョイントボックス）か outlet（アウトレットボックス）。label は A、B など（単線図になければ空でよい）。
   method は施工条件の接続方法（sleeve＝リングスリーブ、connector＝差込形コネクタ）。
-- joints：接続点。id は j1, j2…。box はボックスの id。purpose に役割（例：接地側、非接地側、イの帰り線）。リングスリーブなら sleeve と mark も入れる。
+  同じボックスの中で接続方法を分ける施工条件のときは mixed を付け、method には「その他の接続箇所」の方法を入れる。
+  「4 本の接続箇所は差込形コネクタ、その他はリングスリーブ」なら method: sleeve、mixed: count、mixedCount: 4。
+  「電源側電線（電源からの電線）との接続箇所はリングスリーブ、その他は差込形コネクタ」なら method: connector、mixed: source。
+  それ以外の分け方なら mixed: free にして、接続点ごとに method を入れる。
+- joints：接続点。id は j1, j2…。box はボックスの id。purpose に役割（例：接地側、非接地側、イの帰り線）。method は接続材（省くとボックスの施工条件で決める）。リングスリーブなら sleeve と mark も入れる。
 - wires：電線 1 本ずつ（渡り線も 1 本ずつ）。from と to は「器具id.端子」（例：d3.W）か接続点の id（例：j2）。
   color は black / white / red / green / any（any＝色別を問わない）。size は 1.6 / 2.0 / 2.6。
 - cables：単線図のケーブル（区間ごと）。a と b はボックスの id、器具の id、または "g:グループ名"。spec は VVF1.6-2C、VVF1.6-3C、EM-EEF2.0-2C、VVR1.6-2C、IV1.6×3(E19)（電線管に IV 線 3 本）、E1.6（接地線）など。count は同じ区間の本数（「×2」なら 2）。

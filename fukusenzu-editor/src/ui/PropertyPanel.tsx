@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { BreakerPoles, Device, Doc, JoinMethod, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import type { Box, BreakerPoles, Device, Doc, JoinMethod, MixedRule, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
 import { SUBSTITUTABLE } from '../model/substitute.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
 import { DEVICE_DEFS, isBreakerKind, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
+import { applyBoxRule, expectedMethod, METHOD_NAME, otherMethod, ruleText } from '../model/joinRule.ts';
 import { endpointName } from '../model/check.ts';
 import type { Selection } from '../editor/editorTypes.ts';
 import {
@@ -166,11 +167,18 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
     const b = doc.boxes.find((x) => x.id === selection.id);
     if (!b) return null;
     const set = (patch: Partial<typeof b>) => onCommit(updateItem(doc, 'boxes', b.id, patch));
-    const setMethod = (method: JoinMethod) =>
-      onCommit({
-        ...updateItem(doc, 'boxes', b.id, { method }),
-        joints: doc.joints.map((j) => (j.box === b.id ? { ...j, method } : j)),
-      });
+    // 施工条件を変えたら、中の接続点をその条件のとおりにする（接続点ごとに選ぶときはそのまま）
+    const setRule = (method: JoinMethod, mixed: MixedRule | undefined) => {
+      const { mixed: _old, ...rest } = b;
+      const box: Box = { ...rest, method, ...(mixed ? { mixed } : {}) };
+      onCommit(applyBoxRule({ ...doc, boxes: doc.boxes.map((x) => (x.id === b.id ? box : x)) }, b.id));
+    };
+    const ruleKind = b.mixed?.by ?? 'all';
+    const mismatched = doc.joints.filter((j) => {
+      if (j.box !== b.id) return false;
+      const want = expectedMethod(doc, b, j.id);
+      return want !== undefined && want !== j.method;
+    }).length;
     return (
       <div className="panel-body">
         <h4>{b.kind === 'joint' ? 'ジョイントボックス' : 'アウトレットボックス'}</h4>
@@ -180,11 +188,76 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
         </label>
         <label>
           接続方法（施工条件）
-          <select value={b.method} onChange={(e) => setMethod(e.target.value as JoinMethod)}>
-            <option value="sleeve">リングスリーブ</option>
-            <option value="connector">差込形コネクタ</option>
+          <select
+            value={ruleKind}
+            onChange={(e) => {
+              const k = e.target.value;
+              if (k === 'all') setRule(b.method, undefined);
+              // R8 上期の公表問題に多い形を最初の値にする（No.5・8 と No.11）
+              else if (k === 'count') setRule('sleeve', { by: 'count', count: 4 });
+              else if (k === 'source') setRule('connector', { by: 'source' });
+              else setRule(b.method, { by: 'free' });
+            }}
+          >
+            <option value="all">すべて同じ</option>
+            <option value="count">本数で分ける</option>
+            <option value="source">電源からの電線で分ける</option>
+            <option value="free">接続点ごとに選ぶ（チェックしない）</option>
           </select>
         </label>
+        {ruleKind === 'all' && (
+          <label>
+            接続材
+            <select value={b.method} onChange={(e) => setRule(e.target.value as JoinMethod, undefined)}>
+              <option value="sleeve">リングスリーブ</option>
+              <option value="connector">差込形コネクタ</option>
+            </select>
+          </label>
+        )}
+        {b.mixed?.by === 'count' && (
+          <div className="row wrap">
+            <select
+              value={b.mixed.count}
+              onChange={(e) => setRule(b.method, { by: 'count', count: Number(e.target.value) })}
+              aria-label="本数"
+            >
+              {[2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <span className="small">本の接続箇所は</span>
+            <MethodSelect value={otherMethod(b.method)} onChange={(m) => setRule(otherMethod(m), b.mixed)} />
+          </div>
+        )}
+        {b.mixed?.by === 'source' && (
+          <div className="row wrap">
+            <span className="small">電源からの電線との接続箇所は</span>
+            <MethodSelect value={otherMethod(b.method)} onChange={(m) => setRule(otherMethod(m), b.mixed)} />
+          </div>
+        )}
+        {(b.mixed?.by === 'count' || b.mixed?.by === 'source') && <p className="small">その他の接続箇所は{METHOD_NAME[b.method]}</p>}
+        {b.mixed?.by === 'source' && (
+          <p className="muted small">電源からの電線：電源の端子、または遮断器の負荷側から、このボックスの接続点に直接つないだ電線。</p>
+        )}
+        {b.mixed?.by === 'free' && (
+          <label>
+            新しい接続点の接続材
+            <select value={b.method} onChange={(e) => setRule(e.target.value as JoinMethod, b.mixed)}>
+              <option value="sleeve">リングスリーブ</option>
+              <option value="connector">差込形コネクタ</option>
+            </select>
+          </label>
+        )}
+        {mismatched > 0 && (
+          <div className="row">
+            <span className="small warn-text">条件と違う接続点：{mismatched} 個</span>
+            <button type="button" className="small-btn" onClick={() => onCommit(applyBoxRule(doc, b.id))}>
+              条件のとおりにする
+            </button>
+          </div>
+        )}
         <label>
           形
           <select value={b.kind} onChange={(e) => set({ kind: e.target.value as 'joint' | 'outlet' })}>
@@ -209,6 +282,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
     if (!j) return null;
     const wires = wiresAtJoint(doc, j.id);
     const rec = recommendFor(doc, j.id);
+    const box = j.box ? doc.boxes.find((x) => x.id === j.box) : undefined;
     const set = (patch: Partial<typeof j>) => onCommit(updateItem(doc, 'joints', j.id, patch));
     return (
       <div className="panel-body">
@@ -223,6 +297,11 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
             <option value="connector">差込形コネクタ</option>
           </select>
         </label>
+        {box?.mixed && box.mixed.by !== 'free' && (
+          <p className="muted small">
+            ボックス {box.label} の施工条件：{ruleText(box)}
+          </p>
+        )}
         {j.method === 'sleeve' ? (
           <>
             <div className="row">
@@ -352,6 +431,15 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
 }
 
 /** 汎用の端子台の端子の一覧。名前を変えると、つながっている電線も付いてくる */
+function MethodSelect({ value, onChange }: { value: JoinMethod; onChange(m: JoinMethod): void }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value as JoinMethod)}>
+      <option value="sleeve">リングスリーブ</option>
+      <option value="connector">差込形コネクタ</option>
+    </select>
+  );
+}
+
 function BlockTerminals({ doc, device, onCommit }: { doc: Doc; device: Device; onCommit(doc: Doc): void }) {
   const names = terminalDefs(device).map((t) => t.id);
   return (
