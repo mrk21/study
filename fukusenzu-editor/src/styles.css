@@ -234,12 +234,13 @@ textarea {
   border-bottom: 1px solid var(--border);
 }
 .tabs button {
-  flex: 1;
+  flex: 1 1 auto;
   border: none;
   border-radius: 0;
   border-bottom: 2px solid transparent;
-  padding: 8px 4px;
-  font-size: 13px;
+  padding: 8px 2px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .tabs button.active {
   background: none;
@@ -533,4 +534,46 @@ table.cables td:nth-child(4) {
 }
 .url-input .row > input {
   flex: 1;
+}
+.notice.conflict {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #fff1f0;
+  border-bottom-color: #f5c2bd;
+}
+a.button-link {
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  color: inherit;
+  text-decoration: none;
+  font-size: 13px;
+}
+a.button-link:hover {
+  border-color: #aab4c3;
+  background: #f8fafc;
+}
+.file-list {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0;
+}
+.file-list li {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+}
+.file-list li.current {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+}
+.file-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

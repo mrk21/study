@@ -41,3 +41,15 @@ test('遮断器の極（poles）と、_in・_out の端子が AI 用の JSON を
   assert.equal(back.devices.find((d) => d.kind === 'elcb')?.poles, '3P3E');
   assert.ok(back.wires.some((w) => 'terminal' in w.a && w.a.terminal === 'R_out'));
 });
+
+test('端子台で代用（substitute）と、代用の遮断器の端子（N）が、AI 用の JSON を通っても残る', () => {
+  const doc = sampleNo1();
+  doc.devices.push({ id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '2P1E', substitute: true });
+  doc.wires.push({ id: 'wb', a: { device: 'cb', terminal: 'N' }, b: { device: 'rro', terminal: 'W' }, color: 'white', size: '2.0', points: [] });
+  const { ai } = toAiDoc(doc);
+  const { doc: back, warnings } = fromAiDoc(ai);
+  assert.deepEqual(warnings, []);
+  assert.equal(back.devices.find((d) => d.kind === 'breaker')?.substitute, true);
+  const breakerId = back.devices.find((d) => d.kind === 'breaker')?.id;
+  assert.ok(back.wires.some((w) => 'device' in w.a && w.a.device === breakerId && w.a.terminal === 'N'));
+});

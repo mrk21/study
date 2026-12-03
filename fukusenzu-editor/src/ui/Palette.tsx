@@ -1,5 +1,5 @@
 import { CATEGORIES, DEVICE_DEFS } from '../model/devices.ts';
-import type { Device } from '../model/types.ts';
+import type { Device, DeviceKind } from '../model/types.ts';
 import type { PlaceItem, Tool } from '../editor/editorTypes.ts';
 
 interface Props {
@@ -25,6 +25,18 @@ const OUTLET_PRESETS: { name: string; preset: Partial<Device> }[] = [
   { name: 'コンセント 20A125V（20A）', preset: { rating: '20A125V' } },
   { name: 'コンセント 15A250V（250V E）', preset: { rating: '15A250V', earth: 'E' } },
   { name: 'コンセント 20A250V（20A 250V E）', preset: { rating: '20A250V', earth: 'E' } },
+];
+
+/** 端子台で代用する器具（R8 上期 No.3・4・5・8・13 の図 2）。縦に並べて置くと 1 つの端子台になる */
+const SUBSTITUTE_PRESETS: { name: string; device: DeviceKind; preset: Partial<Device> }[] = [
+  { name: '配線用遮断器 B 100V', device: 'breaker', preset: { substitute: true, poles: '2P1E' } },
+  { name: '漏電遮断器 BE 3φ200V', device: 'elcb', preset: { substitute: true, poles: '3P3E' } },
+  { name: '漏電遮断器 BE 200V', device: 'elcb', preset: { substitute: true, poles: '2P2E' } },
+  { name: '接地端子 ET', device: 'ground', preset: { substitute: true } },
+  { name: 'タイムスイッチ TS', device: 'timeSwitch', preset: { substitute: true } },
+  { name: '自動点滅器 A', device: 'autoBlink', preset: { substitute: true } },
+  { name: 'リモコンリレー', device: 'remoteRelay', preset: { substitute: true } },
+  { name: '電動機 M', device: 'motor', preset: { substitute: true } },
 ];
 
 export function Palette({ tool, onPick }: Props) {
@@ -66,6 +78,23 @@ export function Palette({ tool, onPick }: Props) {
             })}
         </div>
       ))}
+      <div>
+        <h4>端子台で代用</h4>
+        {SUBSTITUTE_PRESETS.map(({ name, device, preset }) => {
+          const item: PlaceItem = { kind: 'device', device, preset };
+          return (
+            <button
+              key={name}
+              type="button"
+              title="試験で端子台で代用する器具（図 2 の端子だけ）。縦に並べて置くと 1 つの端子台になる。回路チェックでは代用している器具として調べる"
+              className={same(tool, item) ? 'active' : ''}
+              onClick={() => onPick(item)}
+            >
+              {name}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

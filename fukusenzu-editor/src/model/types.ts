@@ -38,6 +38,7 @@ export type OutletRating = (typeof OUTLET_RATINGS)[number];
 /** 接地極（E）、接地端子（ET）、接地極付接地端子付（EET） */
 export const OUTLET_EARTHS = ['none', 'E', 'ET', 'EET'] as const;
 export type OutletEarth = (typeof OUTLET_EARTHS)[number];
+
 export type BreakerPoles = (typeof BREAKER_POLES)[number];
 
 export const WIRE_COLORS = ['black', 'white', 'red', 'green', 'any'] as const;
@@ -80,6 +81,10 @@ export interface Device {
   rating?: OutletRating;
   earth?: OutletEarth;
   ports?: number;
+  /** 端子台で代用する（遮断器、接地極、タイムスイッチ、自動点滅器、リモコンリレー、電動機）。端子台の 1 区画として描く */
+  substitute?: boolean;
+  /** 回路チェックの中だけ：端子台で代用した器具（とそれに足した電源）の、元の器具の id */
+  host?: string;
   note?: string;
 }
 

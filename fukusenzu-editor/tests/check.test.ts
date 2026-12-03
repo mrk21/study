@@ -314,3 +314,85 @@ test('リモコン変圧器とリモコンスイッチ：変圧器の二次側 �
   assert.deepEqual(report.switches.map((x) => x.id), ['ry']); // リモコンスイッチは点灯の表の列にならない
   assert.equal(report.rows.find((r) => r.states.join(',') === '入')?.values.r, true);
 });
+
+// 端子台で代用（R8 上期 No.4 の形）：B と BE（3φ）を代用の器具として縦に並べる。電源側は施工省略なので電源は置かない
+function substituteDoc(): Doc {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '2P1E', substitute: true },
+    { id: 'be', kind: 'elcb', label: '', x: 0, y: 50, rotation: 0, poles: '3P3E', substitute: true },
+    { id: 'r', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 's', kind: 'switch', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'pl', kind: 'receptacle', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'm', kind: 'motor', label: '', x: 0, y: 0, rotation: 0 },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w('n', { device: 'cb', terminal: 'N' }, { device: 'r', terminal: 'W' }, 'white'),
+    w('l', { device: 'cb', terminal: 'L' }, { device: 's', terminal: 'a' }, 'black'),
+    w('ret', { device: 's', terminal: 'b' }, { device: 'r', terminal: 'L' }, 'red'),
+    w('ps', { device: 'be', terminal: 'S' }, { device: 'pl', terminal: 'W' }, 'white'),
+    w('pt', { device: 'be', terminal: 'T' }, { device: 'pl', terminal: 'L' }, 'black'),
+    w('mu', { device: 'be', terminal: 'R' }, { device: 'm', terminal: 'U' }, 'red'),
+    w('mv', { device: 'be', terminal: 'S' }, { device: 'm', terminal: 'V' }, 'white'),
+    w('mw', { device: 'be', terminal: 'T' }, { device: 'm', terminal: 'W' }, 'black'),
+  ];
+  return doc;
+}
+
+test('端子台で代用した B・BE は遮断器（電源側は施工省略）として点灯を計算し、エラーなし', () => {
+  const report = checkDoc(substituteDoc());
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  assert.equal(report.rows.find((r) => r.states.join(',') === '入')?.values.r, true);
+  assert.equal(report.rows.find((r) => r.states.join(',') === '切')?.values.r, false);
+  assert.equal(report.rows.find((r) => r.states.join(',') === '切')?.values.pl, true);
+});
+
+test('代用の B の N に黒をつなぐと、指摘の対象は代用の器具で、名前に「端子台で代用」が付く', () => {
+  const doc = substituteDoc();
+  doc.wires[0].color = 'black';
+  const issues = checkDoc(doc).issues.filter((i) => i.code === 'polarity-color' || i.code === 'color-grounded');
+  assert.ok(issues.length > 0);
+  for (const i of issues) for (const t of i.targets) assert.ok(!t.includes('#'), t);
+  assert.ok(issues.some((i) => i.targets.includes('cb')));
+  assert.ok(issues.some((i) => i.message.includes('端子台で代用')), issues.map((i) => i.message).join(' / '));
+});
+
+test('代用のリモコンリレー 2 つは、それぞれ同じ記号のランプ類を点滅させる。代用の ET は接地極として緑を要る', () => {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '2P1E', substitute: true },
+    { id: 'ry1', kind: 'remoteRelay', label: 'イ', x: 0, y: 40, rotation: 0, substitute: true },
+    { id: 'ry2', kind: 'remoteRelay', label: 'ロ', x: 0, y: 80, rotation: 0, substitute: true },
+    { id: 'et', kind: 'ground', label: '', x: 0, y: 110, rotation: 0, substitute: true },
+    { id: 'ri', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'ro', kind: 'ceilingSq', label: 'ロ', x: 0, y: 0, rotation: 0 },
+    { id: 'o', kind: 'outlet', label: '', x: 0, y: 0, rotation: 0, earth: 'E' },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w('l1', { device: 'cb', terminal: 'L' }, { device: 'ry1', terminal: 'a' }, 'black'),
+    w('l2', { device: 'ry1', terminal: 'a' }, { device: 'ry2', terminal: 'a' }, 'black'),
+    w('ri', { device: 'ry1', terminal: 'b' }, { device: 'ri', terminal: 'L' }, 'red'),
+    w('ro', { device: 'ry2', terminal: 'b' }, { device: 'ro', terminal: 'L' }, 'red'),
+    w('n1', { device: 'cb', terminal: 'N' }, { device: 'ri', terminal: 'W' }, 'white'),
+    w('n2', { device: 'cb', terminal: 'N' }, { device: 'ro', terminal: 'W' }, 'white'),
+    w('ol', { device: 'cb', terminal: 'L' }, { device: 'o', terminal: 'L' }, 'black'),
+    w('on', { device: 'cb', terminal: 'N' }, { device: 'o', terminal: 'W' }, 'white'),
+    w('oe', { device: 'et', terminal: 'E' }, { device: 'o', terminal: 'E' }, 'green'),
+  ];
+  const report = checkDoc(doc);
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  assert.deepEqual(report.switches.map((s) => s.id), ['ry1', 'ry2']);
+  const row = report.rows.find((r) => r.states.join(',') === '入,切');
+  assert.equal(row?.values.ri, true);
+  assert.equal(row?.values.ro, false);
+  doc.wires[8].color = 'black';
+  assert.ok(codes(doc).includes('color-earth'), codes(doc).join(','));
+});

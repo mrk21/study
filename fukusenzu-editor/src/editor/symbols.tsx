@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react';
 import type { Device, Rotation, WireColor } from '../model/types.ts';
 import { breakerPoles, deviceSize, is250V, outletNote, terminalDefs } from '../model/devices.ts';
+import { isSubstitute, substituteTerminals, substituteTitle } from '../model/substitute.ts';
 
 const STROKE = '#222';
 const FONT = "'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', sans-serif";
@@ -39,7 +40,36 @@ const circleLeads = (r: number, terms: { x: number; y: number }[]) =>
     return line(t.x, edge, t.x, t.y, `l${i}`);
   });
 
+/** 端子台で代用した器具：端子台の 1 区画。左に代用している器具、右に端子の記号（ねじはキャンバスが端子として描く） */
+function substituteBody(device: Device): ReactNode {
+  const rot = device.rotation;
+  const terms = terminalDefs(device);
+  const texts = substituteTerminals(device, terminalDefs({ ...device, substitute: false }));
+  const { w, h } = deviceSize(device);
+  const one = terms.length === 1;
+  return (
+    <>
+      <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
+      {line(w / 2 - 24, -h / 2, w / 2 - 24, h / 2, 'div')}
+      <T x={-12} y={one ? -3 : -4} rot={rot} size={8} weight={700}>
+        {substituteTitle(device)}
+      </T>
+      <T x={-12} y={one ? 6 : 7} rot={rot} size={one ? 5 : 6} fill="#666">
+        端子台で代用
+      </T>
+      {terms.map((t, i) =>
+        texts[i]?.text ? (
+          <T key={t.id} x={w / 2 - 14} y={t.y} rot={rot} size={8} weight={700}>
+            {texts[i].text}
+          </T>
+        ) : null,
+      )}
+    </>
+  );
+}
+
 function bodyFor(device: Device): ReactNode {
+  if (isSubstitute(device)) return substituteBody(device);
   const rot = device.rotation;
   const terms = terminalDefs(device);
   const { w, h } = deviceSize(device);

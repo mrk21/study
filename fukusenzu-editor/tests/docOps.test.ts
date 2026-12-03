@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Doc } from '../src/model/types.ts';
 import { emptyDoc } from '../src/model/types.ts';
-import { addTerminal, removeTerminal, renameTerminal, setBreakerPoles, setOutletProps, terminalNameError } from '../src/editor/docOps.ts';
+import { addTerminal, removeTerminal, renameTerminal, setBreakerPoles, setOutletProps, setSubstitute, stackSnap, terminalNameError } from '../src/editor/docOps.ts';
 import { migrateDevice } from '../src/model/devices.ts';
 
 function docWithBlock(): Doc {
@@ -97,4 +97,33 @@ test('前の版の 2 口・接地極付・20A250V のコンセントは、埋込
   assert.deepEqual(migrateDevice({ ...base, kind: 'outlet2' as never }), { ...base, kind: 'outlet', ports: 2 });
   assert.deepEqual(migrateDevice({ ...base, kind: 'outletE' as never }), { ...base, kind: 'outlet', earth: 'E' });
   assert.deepEqual(migrateDevice({ ...base, kind: 'outlet250' as never }), { ...base, kind: 'outlet', rating: '20A250V', earth: 'E' });
+});
+
+test('遮断器を端子台で代用にすると負荷側の電線が N・L に移り、電源側の電線は消える。戻すと N_out・L_out に戻る', () => {
+  const doc: Doc = {
+    ...emptyDoc(),
+    devices: [
+      { id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '2P1E' },
+      { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+      { id: 'r', kind: 'receptacle', label: '', x: 0, y: 0, rotation: 0 },
+    ],
+    wires: [
+      { id: 'in', a: { device: 'src', terminal: 'N' }, b: { device: 'cb', terminal: 'N_in' }, color: 'white', size: '2.0', points: [] },
+      { id: 'out', a: { device: 'cb', terminal: 'N_out' }, b: { device: 'r', terminal: 'W' }, color: 'white', size: '1.6', points: [] },
+    ],
+  };
+  const sub = setSubstitute(doc, 'cb', true);
+  assert.deepEqual(sub.wires.map((w) => [w.id, (w.a as { terminal: string }).terminal]), [['out', 'N']]);
+  const back = setSubstitute(sub, 'cb', false);
+  assert.deepEqual(back.wires.map((w) => (w.a as { terminal: string }).terminal), ['N_out']);
+});
+
+test('代用の器具は、上の代用の器具のすぐ下に寄る', () => {
+  const doc: Doc = {
+    ...emptyDoc(),
+    devices: [{ id: 'cb', kind: 'breaker', label: '', x: 100, y: 100, rotation: 0, poles: '2P1E', substitute: true }],
+  };
+  const ry = { id: 'ry', kind: 'remoteRelay' as const, label: '', x: 0, y: 0, rotation: 0 as const, substitute: true };
+  assert.deepEqual(stackSnap(doc, ry, 110, 150), { x: 100, y: 140 }); // B（高さ 40）の下端 120 に、RY（高さ 40）の上端
+  assert.deepEqual(stackSnap(doc, ry, 300, 150), { x: 300, y: 150 });
 });

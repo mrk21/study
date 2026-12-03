@@ -9,7 +9,7 @@ import { DEVICE_DEFS, terminalDefs, terminalPos } from '../model/devices.ts';
 import { newId, sameEp } from '../model/types.ts';
 import type { Selection, Tool } from './editorTypes.ts';
 import { DeviceBody, FONT, WIRE_STYLE, deviceBounds } from './symbols.tsx';
-import { addJoint, addWire, boxAt, contentBounds, epPos, snap, snapP } from './docOps.ts';
+import { addJoint, addWire, boxAt, contentBounds, epPos, snap, snapP, stackSnap } from './docOps.ts';
 
 interface Props {
   doc: Doc;
@@ -184,6 +184,7 @@ export function Canvas(props: Props) {
     if (item.kind === 'device') {
       const def = DEVICE_DEFS[item.device];
       const device: Device = { ...item.preset, id: newId('d'), kind: item.device, label: '', x: p.x, y: p.y, rotation: 0 };
+      Object.assign(device, stackSnap(doc, device, p.x, p.y));
       if (item.device === 'block') device.terminals = ['1', '2', '3'];
       if (item.device === 'pilot') device.plMode = 'same';
       if (def.category === '電源') device.label = '';
@@ -264,7 +265,9 @@ export function Canvas(props: Props) {
     const nx = snap(d.orig.x + dx, g);
     const ny = snap(d.orig.y + dy, g);
     if (d.target === 'device') {
-      props.onReplace({ ...doc, devices: doc.devices.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)) });
+      const moving = doc.devices.find((x) => x.id === d.id);
+      const q = moving ? stackSnap(doc, moving, nx, ny) : { x: nx, y: ny };
+      props.onReplace({ ...doc, devices: doc.devices.map((x) => (x.id === d.id ? { ...x, x: q.x, y: q.y } : x)) });
     } else if (d.target === 'region') {
       props.onReplace({ ...doc, regions: doc.regions.map((x) => (x.id === d.id ? { ...x, x: nx, y: ny } : x)) });
     } else if (d.target === 'joint') {
@@ -590,7 +593,7 @@ export function Canvas(props: Props) {
                 const p = terminalPos(dv, t.id);
                 if (!p) return null;
                 const ep = { device: dv.id, terminal: t.id };
-                const showLabel = !DEVICE_DEFS[dv.kind].ownLabels && DEVICE_DEFS[dv.kind].category !== '電源' && !['a', 'b'].includes(t.id) && !dv.kind.startsWith('switch');
+                const showLabel = !DEVICE_DEFS[dv.kind].ownLabels && !dv.substitute && DEVICE_DEFS[dv.kind].category !== '電源' && !['a', 'b'].includes(t.id) && !dv.kind.startsWith('switch');
                 const lp = labelPos(dv, p);
                 return (
                   <g key={t.id}>

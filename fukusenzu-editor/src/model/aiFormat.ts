@@ -23,6 +23,7 @@ import type {
   WireSize,
 } from './types.ts';
 import { BREAKER_POLES, DEVICE_KINDS, OUTLET_EARTHS, OUTLET_RATINGS, WIRE_COLORS, WIRE_SIZES, emptyDoc, isJointEp } from './types.ts';
+import { SUBSTITUTABLE } from './substitute.ts';
 import { hasTerminal, isBreakerKind } from './devices.ts';
 import { recommendSleeve } from './sleeve.ts';
 
@@ -40,6 +41,7 @@ export interface AiDevice {
   rating?: OutletRating;
   earth?: OutletEarth;
   ports?: number;
+  substitute?: boolean;
 }
 
 export interface AiBox {
@@ -119,6 +121,7 @@ export const AI_DOC_SCHEMA = {
           rating: { type: 'string', enum: [...OUTLET_RATINGS] },
           earth: { type: 'string', enum: [...OUTLET_EARTHS] },
           ports: { type: 'integer', enum: [1, 2, 3] },
+          substitute: { type: 'boolean' },
         },
         required: ['id', 'kind', 'label', 'x', 'y'],
       },
@@ -261,6 +264,7 @@ export function toAiDoc(doc: Doc): { ai: AiDoc; ids: IdMap } {
       ...(d.kind === 'outlet' && d.rating && d.rating !== '15A125V' ? { rating: d.rating } : {}),
       ...(d.kind === 'outlet' && d.earth && d.earth !== 'none' ? { earth: d.earth } : {}),
       ...(d.kind === 'outlet' && (d.ports ?? 1) > 1 ? { ports: d.ports } : {}),
+      ...(d.substitute ? { substitute: true } : {}),
     })),
     boxes: doc.boxes.map((b) => ({
       id: toShort.get(b.id) as string,
@@ -340,6 +344,7 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
     if (d.kind === 'pilot' && d.plMode) dev.plMode = d.plMode;
     if (d.kind === 'block') dev.terminals = d.terminals && d.terminals.length > 0 ? d.terminals : ['1', '2', '3'];
     if (isBreakerKind(d.kind)) dev.poles = BREAKER_POLES.includes(d.poles as BreakerPoles) ? d.poles : '2P1E';
+    if (d.substitute === true && SUBSTITUTABLE.includes(d.kind)) dev.substitute = true;
     if (d.kind === 'outlet') {
       if (OUTLET_RATINGS.includes(d.rating as OutletRating) && d.rating !== '15A125V') dev.rating = d.rating;
       if (OUTLET_EARTHS.includes(d.earth as OutletEarth) && d.earth !== 'none') dev.earth = d.earth;

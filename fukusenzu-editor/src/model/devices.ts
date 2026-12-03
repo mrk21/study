@@ -3,6 +3,7 @@
 // 試験に出た接点の図（四路は R8 上 問 50）で確かめたもの。
 
 import type { BreakerPoles, Device, DeviceKind, Point, Rotation } from './types.ts';
+import { isSubstitute, substituteTerminals } from './substitute.ts';
 
 export interface TerminalDef {
   id: string;
@@ -113,7 +114,7 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     desc: '三相 200V。端子 R＝赤、S＝白（接地側）、T＝黒（公式解答の例）',
   },
   // 遮断器：電源側（_in）と負荷側（_out）に端子があり、中で極ごとにつながる。端子は poles で決まる（breakerTerminals）。
-  // 技能試験では端子台で代用することが多い（R8 上期 No.4、No.5）が、ここでは本物の形で描く。
+  // 試験で端子台で代用するとき（R8 上期 No.4、No.5）は substitute を付ける（substitute.ts）。
   breaker: {
     kind: 'breaker',
     name: '配線用遮断器（B）',
@@ -313,7 +314,7 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     desc: '端子 W＝接地側（白）、L＝非接地側（黒）',
   },
   // 自動点滅器・タイムスイッチ・リモコンリレーは実物の形。端子の記号は、R8 上期 No.13・No.3・No.8 の図 2
-  // （試験では端子台で代用するが、実物の内部結線と端子の記号が同じ図に載っている）。
+  // （試験では端子台で代用することが多く、そのときは substitute を付ける。図 2 には実物の内部結線と端子の記号が載っている）。
   autoBlink: {
     kind: 'autoBlink',
     name: '自動点滅器（A）',
@@ -530,7 +531,22 @@ export function migrateDevice(d: Device): Device {
   return d;
 }
 
-export function terminalDefs(device: Pick<Device, 'kind' | 'terminals' | 'poles'> & OutletProps): TerminalDef[] {
+type TermProps = Pick<Device, 'kind' | 'terminals' | 'poles' | 'substitute'> & OutletProps;
+
+/** 端子台で代用した器具の幅。縦に並べたとき 1 つの端子台に見えるよう、どれも同じ幅にする */
+export const SUBSTITUTE_W = 84;
+
+export function terminalDefs(device: TermProps): TerminalDef[] {
+  if (isSubstitute(device)) {
+    // 端子台の 1 区画：右に端子が 20 間隔で並ぶ（高さも 20 の倍数なので、並べると端子の間隔がそろう）
+    const terms = substituteTerminals(device, realTerminalDefs(device));
+    const top = -((terms.length - 1) * 20) / 2;
+    return terms.map((t, i) => ({ id: t.id, x: SUBSTITUTE_W / 2, y: top + i * 20, ...(t.pol ? { pol: t.pol } : {}) }));
+  }
+  return realTerminalDefs(device);
+}
+
+function realTerminalDefs(device: TermProps): TerminalDef[] {
   if (device.kind === 'outlet') return outletTerminals(device);
   if (isBreakerKind(device.kind)) return breakerTerminals(device);
   if (device.kind === 'block') {
@@ -541,8 +557,9 @@ export function terminalDefs(device: Pick<Device, 'kind' | 'terminals' | 'poles'
   return DEVICE_DEFS[device.kind].terminals;
 }
 
-export function deviceSize(device: Pick<Device, 'kind' | 'terminals' | 'poles'> & OutletProps): { w: number; h: number } {
+export function deviceSize(device: TermProps): { w: number; h: number } {
   const def = DEVICE_DEFS[device.kind];
+  if (isSubstitute(device)) return { w: SUBSTITUTE_W, h: terminalDefs(device).length * 20 };
   if (isBreakerKind(device.kind)) return { w: def.w, h: breakerPoles(device).length * 20 + 30 };
   if (device.kind === 'block') {
     const n = terminalDefs(device).length;

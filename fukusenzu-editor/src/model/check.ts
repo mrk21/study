@@ -8,6 +8,7 @@ import type { Device, Doc, Endpoint, Joint, Wire, WireColor, WireSize } from './
 import { COLOR_NAMES, epKey, isJointEp } from './types.ts';
 import type { SimSpec, SwitchState } from './devices.ts';
 import { DEVICE_DEFS, hasTerminal, simSpec, terminalDefs, throughPairs } from './devices.ts';
+import { expandSubstitutes } from './substitute.ts';
 import { describeSizes, recommendSleeve } from './sleeve.ts';
 
 export type IssueLevel = 'error' | 'warning' | 'info';
@@ -86,7 +87,8 @@ export function tkey(deviceId: string, terminal: string): string {
 
 export function deviceName(d: Device): string {
   const def = DEVICE_DEFS[d.kind];
-  return d.label ? `${def.short}「${d.label}」` : def.short;
+  const name = d.label ? `${def.short}「${d.label}」` : def.short;
+  return d.host ? `${name}（端子台で代用）` : name;
 }
 
 export function endpointName(doc: Doc, ep: Endpoint): string {
@@ -113,7 +115,9 @@ export function placeOf(doc: Doc, ep: Endpoint): string {
     const j = doc.joints.find((x) => x.id === ep.joint);
     return j?.box ?? `j:${ep.joint}`;
   }
-  const d = doc.devices.find((x) => x.id === ep.device);
+  let d = doc.devices.find((x) => x.id === ep.device);
+  // 代用の端子台から展開した器具は、元の端子台の場所
+  if (d?.host) d = doc.devices.find((x) => x.id === d?.host) ?? d;
   if (!d) return `?${ep.device}`;
   return d.group ? `g:${d.group}` : d.id;
 }
@@ -169,7 +173,27 @@ function add(ctx: Ctx, level: IssueLevel, code: string, message: string, targets
   ctx.issues.push({ level, code, message, targets });
 }
 
+/**
+ * 回路チェック。端子台で代用した器具は、代用している器具に展開してから調べる（substitute.ts）。
+ * 遮断器に足した施工省略の電源・電線の id は、元の器具の id に戻す。
+ */
 export function checkDoc(doc: Doc): CheckReport {
+  const { doc: expanded, extraOf, substituteIds } = expandSubstitutes(doc, terminalDefs);
+  const report = checkExpanded(expanded);
+  if (substituteIds.size === 0) return report;
+  const back = (id: string) => extraOf.get(id) ?? id;
+  return {
+    ...report,
+    issues: report.issues.map((i) => ({
+      ...i,
+      // 代用の遮断器の負荷側（R_out など）は、端子台に書いてある記号（R）で示す
+      message: i.targets.some((t) => substituteIds.has(back(t))) ? i.message.replace(/(N|L|L1|L2|R|S|T)_out/g, '$1') : i.message,
+      targets: [...new Set(i.targets.map(back))],
+    })),
+  };
+}
+
+function checkExpanded(doc: Doc): CheckReport {
   const ctx: Ctx = {
     doc,
     issues: [],

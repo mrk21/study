@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { BreakerPoles, Device, Doc, JoinMethod, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import { SUBSTITUTABLE } from '../model/substitute.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
 import { DEVICE_DEFS, isBreakerKind, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
@@ -13,6 +14,7 @@ import {
   renameTerminal,
   setBreakerPoles,
   setOutletProps,
+  setSubstitute,
   terminalNameError,
   updateItem,
   wiresAtJoint,
@@ -54,11 +56,25 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
     return (
       <div className="panel-body">
         <h4>{def.name}</h4>
-        <p className="muted small">{d.kind === 'block' ? 'ほかに当てはまらない端子台。端子の数と名前は下で変える。回路チェックでは内部の動作を考えない。' : def.desc}</p>
-        <label>
-          記号（イ、ロ…）
-          <input value={d.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：イ" />
-        </label>
+        <p className="muted small">
+          {d.kind === 'block'
+            ? 'ほかに当てはまらない端子台。端子の数と名前は下で変える。回路チェックでは内部の動作を考えない。'
+            : d.substitute
+              ? `${def.name}を端子台で代用（試験の図 2 の端子だけ）。縦に並べて置くと 1 つの端子台になる。回路チェックでは${def.name}として調べる。${d.kind === 'breaker' || d.kind === 'elcb' ? '端子は負荷側で、電源側（施工省略）は電源につながっているとみなす。' : ''}`
+              : def.desc}
+        </p>
+        {SUBSTITUTABLE.includes(d.kind) && (
+          <label className="check">
+            <input type="checkbox" checked={!!d.substitute} onChange={(e) => onCommit(setSubstitute(doc, d.id, e.target.checked))} />
+            端子台で代用（図 2 の形）
+          </label>
+        )}
+        {d.kind !== 'ground' && d.kind !== 'motor' && (
+          <label>
+            記号（イ、ロ…）
+            <input value={d.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：イ" />
+          </label>
+        )}
         {(def.category === 'スイッチ' || def.category === 'コンセント' || d.kind === 'remoteSwitch') && (
           <label>
             スイッチボックス（同じ取付枠なら同じ名前）

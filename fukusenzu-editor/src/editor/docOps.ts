@@ -1,8 +1,9 @@
 // 複線図データを変える操作（すべて新しい Doc を返す）。
 
 import type { Box, BreakerPoles, Device, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
+import { POLE_ORDER, isSubstitute } from '../model/substitute.ts';
 import { isJointEp, newId } from '../model/types.ts';
-import { terminalDefs, terminalPos } from '../model/devices.ts';
+import { deviceSize, terminalDefs, terminalPos } from '../model/devices.ts';
 import { recommendSleeve } from '../model/sleeve.ts';
 import type { Selection } from './editorTypes.ts';
 
@@ -106,6 +107,44 @@ export function setOutletProps(doc: Doc, deviceId: string, patch: Pick<Device, '
     devices: doc.devices.map((x) => (x.id === deviceId ? next : x)),
     wires: doc.wires.map((w) => ({ ...w, a: fix(w.a), b: fix(w.b) })).filter((w) => !touches(w, gone)),
   };
+}
+
+/** 端子台で代用するかを切り替える。遮断器は端子の名前が変わる（代用：N、実物：N_out）ので電線を付け替え、なくなる端子の電線は消す */
+export function setSubstitute(doc: Doc, deviceId: string, on: boolean): Doc {
+  const d = doc.devices.find((x) => x.id === deviceId);
+  if (!d) return doc;
+  const next: Device = { ...d, substitute: on || undefined };
+  const rename = new Map<string, string>();
+  if (d.kind === 'breaker' || d.kind === 'elcb') {
+    for (const p of POLE_ORDER[d.poles ?? (d.kind === 'elcb' ? '2P2E' : '2P1E')]) {
+      if (on) rename.set(`${p}_out`, p);
+      else rename.set(p, `${p}_out`);
+    }
+  }
+  const keep = new Set(terminalDefs(next).map((t) => t.id));
+  const fix = (ep: Endpoint): Endpoint => (isJointEp(ep) || ep.device !== deviceId || !rename.has(ep.terminal) ? ep : { device: deviceId, terminal: rename.get(ep.terminal) as string });
+  const gone = (ep: Endpoint) => !isJointEp(ep) && ep.device === deviceId && !keep.has(ep.terminal);
+  return {
+    ...doc,
+    devices: doc.devices.map((x) => (x.id === deviceId ? next : x)),
+    wires: doc.wires.map((w) => ({ ...w, a: fix(w.a), b: fix(w.b) })).filter((w) => !touches(w, gone)),
+  };
+}
+
+/** 端子台で代用した器具を、上か下の代用の器具のすぐ隣に寄せる（縦に並べて 1 つの端子台にするため） */
+export function stackSnap(doc: Doc, d: Device, x: number, y: number): Point {
+  if (!isSubstitute(d)) return { x, y };
+  const h = deviceSize(d).h;
+  for (const o of doc.devices) {
+    if (o.id === d.id || !isSubstitute(o) || o.rotation !== 0 || d.rotation !== 0) continue;
+    if (Math.abs(o.x - x) > 24) continue;
+    const oh = deviceSize(o).h;
+    const below = o.y + oh / 2 + h / 2;
+    const above = o.y - oh / 2 - h / 2;
+    if (Math.abs(y - below) <= 14) return { x: o.x, y: below };
+    if (Math.abs(y - above) <= 14) return { x: o.x, y: above };
+  }
+  return { x, y };
 }
 
 /** 遮断器の極を変える。なくなる端子（2P1E の N など）につながっていた電線は消す */

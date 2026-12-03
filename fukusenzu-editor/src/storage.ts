@@ -1,0 +1,143 @@
+// 複線図を、ブラウザ（localStorage）にファイルごとに保存する。
+// ファイルは id で区別し、URL の ?doc=<id> でタブ（ウィンドウ）ごとに別のファイルを開く。
+
+import type { Doc } from './model/types.ts';
+import { emptyDoc } from './model/types.ts';
+import { DEVICE_DEFS, migrateDevice } from './model/devices.ts';
+import { migrateSubBlocks } from './model/substitute.ts';
+
+const PREFIX = 'fukusenzu-editor:';
+export const INDEX_KEY = `${PREFIX}docs`;
+/** 前の版の保存先（ファイルが 1 つだけだったころ） */
+const LEGACY_KEY = `${PREFIX}doc`;
+export const docKey = (id: string) => `${PREFIX}doc:${id}`;
+
+export interface DocEntry {
+  id: string;
+  title: string;
+  updatedAt: number;
+}
+
+/** 読み込んだ JSON を今の形にそろえる。複線図エディタの JSON でなければ null */
+export function normalizeDoc(raw: unknown): Doc | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Partial<Doc>;
+  if (!Array.isArray(d.devices) || !Array.isArray(d.wires)) return null;
+  const base = emptyDoc();
+  // 知らない種類の器具（古い版や別の版の JSON）は、つながる電線ごと外す。描くときに落ちないように
+  const split = migrateSubBlocks(d.devices.filter(Boolean).map(migrateDevice), d.wires);
+  const devices = split.devices.filter((x) => x.kind in DEVICE_DEFS);
+  const known = new Set(devices.map((x) => x.id));
+  const wires = split.wires.filter((w) => [w.a, w.b].every((ep) => !ep || 'joint' in ep || known.has(ep.device)));
+  return {
+    ...base,
+    ...d,
+    devices,
+    wires,
+    version: 1,
+    boxes: d.boxes ?? [],
+    joints: d.joints ?? [],
+    cables: d.cables ?? [],
+    regions: d.regions ?? [],
+    reference: d.reference ?? [],
+    links: Array.isArray(d.links) ? d.links.filter((s): s is string => typeof s === 'string') : [],
+    conditions: d.conditions ?? '',
+  } as Doc;
+}
+
+export function newDocId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+function readIndex(): DocEntry[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(INDEX_KEY) ?? '[]');
+    return Array.isArray(list) ? list.filter((e) => e && typeof e.id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIndex(list: DocEntry[]): void {
+  try {
+    localStorage.setItem(INDEX_KEY, JSON.stringify(list));
+  } catch {
+    /* 一覧が書けなくても、図そのものは残る */
+  }
+}
+
+/** 保存してあるファイルの一覧（新しく保存した順） */
+export function listDocs(): DocEntry[] {
+  return readIndex()
+    .filter((e) => {
+      try {
+        return localStorage.getItem(docKey(e.id)) !== null;
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function loadDoc(id: string): Doc | null {
+  try {
+    const s = localStorage.getItem(docKey(id));
+    return s ? normalizeDoc(JSON.parse(s)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type SaveResult = { status: 'ok' | 'without-reference' | 'failed'; json?: string };
+
+/** 保存する。問題のファイル（画像・PDF）が大きくて入らないときは、それを除いて保存する */
+export function saveDoc(id: string, doc: Doc): SaveResult {
+  let result: SaveResult = { status: 'failed' };
+  for (const [status, d] of [
+    ['ok', doc],
+    ['without-reference', { ...doc, reference: [] }],
+  ] as const) {
+    const json = JSON.stringify(d);
+    try {
+      localStorage.setItem(docKey(id), json);
+      result = { status, json };
+      break;
+    } catch {
+      /* 次は問題のファイルを除いて試す */
+    }
+  }
+  if (result.status !== 'failed') {
+    const list = readIndex().filter((e) => e.id !== id);
+    list.push({ id, title: doc.title, updatedAt: Date.now() });
+    writeIndex(list);
+  }
+  return result;
+}
+
+export function deleteDoc(id: string): void {
+  try {
+    localStorage.removeItem(docKey(id));
+  } catch {
+    /* なくてもよい */
+  }
+  writeIndex(readIndex().filter((e) => e.id !== id));
+}
+
+/** 前の版の 1 つだけの保存を、一覧の 1 ファイルに移す。移したらその id を返す */
+export function migrateLegacy(): string | undefined {
+  try {
+    const s = localStorage.getItem(LEGACY_KEY);
+    if (s === null) return undefined;
+    const d = normalizeDoc(JSON.parse(s));
+    if (!d) {
+      localStorage.removeItem(LEGACY_KEY);
+      return undefined;
+    }
+    const id = newDocId();
+    if (saveDoc(id, d).status === 'failed') return undefined; // 移せなかったら、前の保存は消さずに残す
+    localStorage.removeItem(LEGACY_KEY);
+    return id;
+  } catch {
+    return undefined;
+  }
+}

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Doc, WireColor, WireSize } from './model/types.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, emptyDoc } from './model/types.ts';
 import { checkDoc } from './model/check.ts';
-import { DEVICE_DEFS, migrateDevice } from './model/devices.ts';
 import type { AiReview } from './model/aiFormat.ts';
 import { sampleNo1 } from './model/sample.ts';
 import type { Selection, Tool } from './editor/editorTypes.ts';
@@ -18,46 +17,26 @@ import { ConvertDialog } from './ui/ConvertDialog.tsx';
 import type { AiSettings, ProgressEvent } from './api.ts';
 import { healthApi, reviewApi } from './api.ts';
 import { loadLinks } from './linkFiles.ts';
+import { FilesPanel } from './ui/FilesPanel.tsx';
+import { INDEX_KEY, deleteDoc, docKey, listDocs, loadDoc, migrateLegacy, newDocId, normalizeDoc, saveDoc } from './storage.ts';
 
-const DOC_KEY = 'fukusenzu-editor:doc';
 const SETTINGS_KEY = 'fukusenzu-editor:settings';
 
-function normalizeDoc(raw: unknown): Doc | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const d = raw as Partial<Doc>;
-  if (!Array.isArray(d.devices) || !Array.isArray(d.wires)) return null;
-  const base = emptyDoc();
-  // 知らない種類の器具（古い版や別の版の JSON）は、つながる電線ごと外す。描くときに落ちないように
-  const devices = d.devices.filter(Boolean).map(migrateDevice).filter((x) => x.kind in DEVICE_DEFS);
-  const known = new Set(devices.map((x) => x.id));
-  const wires = d.wires.filter((w) => [w.a, w.b].every((ep) => !ep || 'joint' in ep || known.has(ep.device)));
-  return {
-    ...base,
-    ...d,
-    devices,
-    wires,
-    version: 1,
-    boxes: d.boxes ?? [],
-    joints: d.joints ?? [],
-    cables: d.cables ?? [],
-    regions: d.regions ?? [],
-    reference: d.reference ?? [],
-    links: Array.isArray(d.links) ? d.links.filter((s): s is string => typeof s === 'string') : [],
-    conditions: d.conditions ?? '',
-  } as Doc;
-}
-
-function loadInitial(): Doc {
-  try {
-    const s = localStorage.getItem(DOC_KEY);
-    if (s) {
-      const d = normalizeDoc(JSON.parse(s));
-      if (d) return d;
-    }
-  } catch {
-    /* 保存がない、読めない */
+/** 開くファイルを決める。?doc=<id> ならそのファイル、?new なら新しいファイル、どちらもなければ最後に保存したファイル */
+function initialDoc(): { id: string; doc: Doc; saved: boolean } {
+  migrateLegacy();
+  const params = new URLSearchParams(location.search);
+  if (params.has('new')) return { id: newDocId(), doc: emptyDoc(), saved: true };
+  const want = params.get('doc');
+  if (want) {
+    const d = loadDoc(want);
+    return d ? { id: want, doc: d, saved: true } : { id: want, doc: emptyDoc(), saved: true };
   }
-  return sampleNo1();
+  for (const e of listDocs()) {
+    const d = loadDoc(e.id);
+    if (d) return { id: e.id, doc: d, saved: true };
+  }
+  return { id: newDocId(), doc: sampleNo1(), saved: false };
 }
 
 function loadSettings(): AiSettings {
@@ -80,11 +59,25 @@ function download(name: string, type: string, text: string) {
 
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, '_') || 'fukusenzu';
 
-type Tab = 'props' | 'check' | 'review' | 'problem';
+type Tab = 'props' | 'check' | 'review' | 'problem' | 'files';
+
+/** 別のタブとの関係：同じファイルを開いている、別のタブで変更された */
+type Conflict = 'open' | 'changed' | null;
 
 export function App() {
-  const [hist, setHist] = useState(() => ({ past: [] as Doc[], present: loadInitial(), future: [] as Doc[] }));
+  const [init] = useState(initialDoc);
+  const [docId, setDocId] = useState(init.id);
+  const [hist, setHist] = useState(() => ({ past: [] as Doc[], present: init.doc, future: [] as Doc[] }));
   const doc = hist.present;
+  // 保存（または読み込み）した時点の doc。同じなら保存しない（開いただけの新規ファイルを一覧に増やさない）
+  const savedDocRef = useRef<Doc | null>(init.saved ? init.doc : null);
+  // 最後に自分で書いた JSON。別のタブの書き込みと見分ける
+  const lastJsonRef = useRef<string | undefined>(undefined);
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
+  const [conflict, setConflict] = useState<Conflict>(null);
+  const [docsVersion, setDocsVersion] = useState(0);
+  const tabId = useMemo(() => newDocId(), []);
   const docRef = useRef(doc);
   docRef.current = doc;
   const dragSnap = useRef<Doc | null>(null);
@@ -132,23 +125,93 @@ export function App() {
 
   const report = useMemo(() => checkDoc(doc), [doc]);
 
-  // 自動保存（参考ファイルが大きくて入らないときは、それを除いて保存する）
+  // 自動保存（ファイルごと）。問題のファイルが大きくて入らないときは、それを除いて保存する
+  const saveNow = useCallback((id: string, d: Doc) => {
+    if (d === savedDocRef.current) return;
+    const r = saveDoc(id, d);
+    savedDocRef.current = d;
+    lastJsonRef.current = r.json;
+    setDocsVersion((n) => n + 1);
+    setNotice(
+      r.status === 'ok'
+        ? ''
+        : r.status === 'without-reference'
+          ? '問題のファイルが大きいので、ブラウザへの自動保存からは外しました。「保存」で JSON に書き出すと残ります。'
+          : 'ブラウザに自動保存できませんでした。',
+    );
+  }, []);
   useEffect(() => {
-    const t = setTimeout(() => {
-      try {
-        localStorage.setItem(DOC_KEY, JSON.stringify(doc));
-        setNotice('');
-      } catch {
-        try {
-          localStorage.setItem(DOC_KEY, JSON.stringify({ ...doc, reference: [] }));
-          setNotice('問題のファイルが大きいので、ブラウザへの自動保存からは外しました。「保存」で JSON に書き出すと残ります。');
-        } catch {
-          setNotice('ブラウザに自動保存できませんでした。');
-        }
-      }
-    }, 400);
+    const t = setTimeout(() => saveNow(docId, doc), 400);
     return () => clearTimeout(t);
-  }, [doc]);
+  }, [doc, docId, saveNow]);
+  // タブを閉じる・移るときは、待たずに保存する
+  useEffect(() => {
+    const flush = () => saveNow(docIdRef.current, docRef.current);
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, [saveNow]);
+
+  // URL とタブの題名を、開いているファイルに合わせる
+  useEffect(() => {
+    const url = new URL(location.href);
+    url.searchParams.delete('new');
+    url.searchParams.set('doc', docId);
+    history.replaceState(null, '', url);
+  }, [docId]);
+  useEffect(() => {
+    document.title = `${doc.title || '無題'} - 複線図エディタ`;
+  }, [doc.title]);
+
+  // 別のタブ：同じファイルを開いていないか（BroadcastChannel）、このファイルを書き換えていないか（storage イベント）
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('fukusenzu-editor');
+    ch.onmessage = (e: MessageEvent) => {
+      const m = e.data as { type: string; doc: string; tab: string };
+      if (!m || m.doc !== docId || m.tab === tabId) return;
+      if (m.type === 'open') ch.postMessage({ type: 'here', doc: docId, tab: tabId });
+      setConflict((c) => c ?? 'open');
+    };
+    ch.postMessage({ type: 'open', doc: docId, tab: tabId });
+    return () => ch.close();
+  }, [docId, tabId]);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === INDEX_KEY) setDocsVersion((n) => n + 1);
+      if (e.key === docKey(docId) && e.newValue !== null && e.newValue !== lastJsonRef.current) setConflict('changed');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [docId]);
+
+  /** 別のファイルに切り替える。今のファイルは待たずに保存してから */
+  const switchDoc = useCallback(
+    (id: string, next: Doc, alreadySaved: boolean) => {
+      saveNow(docIdRef.current, docRef.current);
+      savedDocRef.current = alreadySaved ? next : null;
+      lastJsonRef.current = undefined;
+      setDocId(id);
+      setHist({ past: [], present: next, future: [] });
+      setConflict(null);
+      setSelection(null);
+      setReview(null);
+      setHighlights(new Set());
+      setFitSignal((n) => n + 1);
+    },
+    [saveNow],
+  );
+  const reloadFromStorage = () => {
+    const d = loadDoc(docId);
+    if (d) {
+      savedDocRef.current = d;
+      setHist({ past: [], present: d, future: [] });
+      setSelection(null);
+    }
+    setConflict(null);
+  };
+  const duplicate = () => switchDoc(newDocId(), { ...docRef.current, title: `${docRef.current.title}（複製）` }, false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const docs = useMemo(() => listDocs(), [docsVersion, docId]);
 
   useEffect(() => {
     try {
@@ -214,7 +277,8 @@ export function App() {
   }, [tool, undo, redo, deleteSelected, rotateSelected]);
 
   const focus = (targets: string[]) => {
-    setHighlights(new Set(targets));
+    // 代用の端子台から展開した器具の id は「端子台の id#区画」なので、# の前を強調する
+    setHighlights(new Set(targets.map((t) => t.split('#')[0])));
   };
 
   const runReview = async () => {
@@ -273,9 +337,7 @@ export function App() {
     try {
       const d = normalizeDoc(JSON.parse(await file.text()));
       if (!d) throw new Error('複線図エディタの JSON ではありません。');
-      commit(d);
-      setSelection(null);
-      setFitSignal((n) => n + 1);
+      switchDoc(newDocId(), d, false);
     } catch (e) {
       alert((e as Error).message);
     }
@@ -287,6 +349,7 @@ export function App() {
     { id: 'check', label: `回路チェック${errors ? `（${errors}）` : ''}` },
     { id: 'review', label: 'AI 添削' },
     { id: 'problem', label: `問題${doc.reference.length + doc.links.length ? `（${doc.reference.length + doc.links.length}）` : ''}` },
+    { id: 'files', label: 'ファイル' },
   ];
 
   return (
@@ -294,16 +357,7 @@ export function App() {
       <header className="toolbar">
         <input className="title" value={doc.title} onChange={(e) => replace({ ...doc, title: e.target.value })} />
         <div className="group">
-          <button
-            type="button"
-            onClick={() => {
-              if (confirm('新しい複線図にしますか？（Ctrl+Z で戻せます）')) {
-                commit(emptyDoc());
-                setSelection(null);
-                setReview(null);
-              }
-            }}
-          >
+          <button type="button" onClick={() => switchDoc(newDocId(), emptyDoc(), true)} title="今の図はそのまま保存され、「ファイル」タブから開けます">
             新規
           </button>
           <button type="button" onClick={() => fileRef.current?.click()}>
@@ -318,11 +372,8 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              commit(sampleNo1());
-              setSelection(null);
-              setFitSignal((n) => n + 1);
-            }}
+            onClick={() => switchDoc(newDocId(), sampleNo1(), false)}
+            title="サンプルを新しいファイルとして開きます"
           >
             サンプル
           </button>
@@ -402,6 +453,24 @@ export function App() {
         </div>
       </header>
       {notice && <div className="notice">{notice}</div>}
+      {conflict && (
+        <div className="notice conflict">
+          {conflict === 'open'
+            ? 'このファイルは別のタブでも開いています。両方で編集すると、あとから保存したほうが残ります。'
+            : '別のタブでこのファイルが変更されました。このタブで編集を続けると、別のタブの変更を上書きします。'}
+          {conflict === 'changed' && (
+            <button type="button" onClick={reloadFromStorage}>
+              読み込み直す
+            </button>
+          )}
+          <button type="button" onClick={duplicate}>
+            このタブでは複製を編集する
+          </button>
+          <button type="button" onClick={() => setConflict(null)}>
+            閉じる
+          </button>
+        </div>
+      )}
       <main className="main">
         <Palette
           tool={tool}
@@ -453,6 +522,22 @@ export function App() {
             />
           )}
           {tab === 'problem' && <ProblemPanel doc={doc} onCommit={commit} onReplace={replace} />}
+          {tab === 'files' && (
+            <FilesPanel
+              docs={docs}
+              currentId={docId}
+              onOpen={(id) => {
+                const d = loadDoc(id);
+                if (d) switchDoc(id, d, true);
+              }}
+              onNew={() => switchDoc(newDocId(), emptyDoc(), true)}
+              onDuplicate={duplicate}
+              onDelete={(id) => {
+                deleteDoc(id);
+                setDocsVersion((n) => n + 1);
+              }}
+            />
+          )}
         </aside>
       </main>
       {convertOpen && (
