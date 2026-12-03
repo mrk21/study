@@ -62,5 +62,6 @@ export function sampleNo1(): Doc {
     conditions:
       'A はリングスリーブ、B は差込形コネクタで接続する。接地側はすべて白、電源からスイッチまでの非接地側はすべて黒。ランプレセプタクルの受金ねじ部の端子と、引掛シーリングの接地側の端子に白。3 個のスイッチは 1 枚の取付枠に付け、Hイ は位置表示灯内蔵、ロ は取付枠の中央。',
     reference: [],
+    links: ['https://www.shiken.or.jp/construction/upload/20260718_co_second_q01.pdf'],
   };
 }

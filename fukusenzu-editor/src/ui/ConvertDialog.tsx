@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import type { Doc, RefFile } from '../model/types.ts';
 import type { AiSettings, ConvertDone, ProgressEvent } from '../api.ts';
 import { convertApi, formatProgress, readFileAsRef } from '../api.ts';
+import { loadLinks } from '../linkFiles.ts';
+import { LinkView, RefView, UrlInput } from './refs.tsx';
 
 interface Props {
   doc: Doc;
@@ -12,6 +14,7 @@ interface Props {
 
 export function ConvertDialog({ doc, settings, onLoaded, onClose }: Props) {
   const [files, setFiles] = useState<RefFile[]>(doc.reference);
+  const [links, setLinks] = useState<string[]>(doc.links);
   const [conditions, setConditions] = useState(doc.conditions);
   const [retry, setRetry] = useState(true);
   const [running, setRunning] = useState(false);
@@ -29,8 +32,10 @@ export function ConvertDialog({ doc, settings, onLoaded, onClose }: Props) {
     const ac = new AbortController();
     acRef.current = ac;
     try {
+      setStatus(links.length > 0 ? 'URL のファイルを読み込み中' : '');
+      const linked = await loadLinks(links);
       const done = await convertApi(
-        files,
+        [...files, ...linked],
         conditions,
         retry,
         settings,
@@ -41,7 +46,7 @@ export function ConvertDialog({ doc, settings, onLoaded, onClose }: Props) {
         ac.signal,
       );
       setResult(done);
-      onLoaded({ ...done.doc, reference: files, conditions });
+      onLoaded({ ...done.doc, reference: files, conditions, links });
     } catch (e) {
       setError(ac.signal.aborted ? '中止しました。' : (e as Error).message);
     } finally {
@@ -68,16 +73,13 @@ export function ConvertDialog({ doc, settings, onLoaded, onClose }: Props) {
             }}
           />
         </label>
-        <ul className="small">
-          {files.map((f, i) => (
-            <li key={i}>
-              {f.name}{' '}
-              <button type="button" className="small-btn" disabled={running} onClick={() => setFiles(files.filter((_, k) => k !== i))}>
-                外す
-              </button>
-            </li>
-          ))}
-        </ul>
+        <UrlInput existing={links} disabled={running} onAdd={(url) => setLinks([...links, url])} />
+        {links.map((url) => (
+          <LinkView key={url} url={url} preview={false} onRemove={() => setLinks(links.filter((x) => x !== url))} />
+        ))}
+        {files.map((f, i) => (
+          <RefView key={i} file={f} preview={false} onRemove={() => setFiles(files.filter((_, k) => k !== i))} />
+        ))}
         <label>
           施工条件のメモ（任意）
           <textarea rows={4} value={conditions} disabled={running} onChange={(e) => setConditions(e.target.value)} placeholder="例：A はリングスリーブ、B は差込形コネクタ" />
@@ -126,7 +128,7 @@ export function ConvertDialog({ doc, settings, onLoaded, onClose }: Props) {
               <button type="button" onClick={onClose}>
                 閉じる
               </button>
-              <button type="button" className="primary" disabled={files.length === 0} onClick={run}>
+              <button type="button" className="primary" disabled={files.length + links.length === 0} onClick={run}>
                 変換する
               </button>
             </>

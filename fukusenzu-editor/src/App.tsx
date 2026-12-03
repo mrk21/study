@@ -16,6 +16,7 @@ import { ProblemPanel } from './ui/ProblemPanel.tsx';
 import { ConvertDialog } from './ui/ConvertDialog.tsx';
 import type { AiSettings, ProgressEvent } from './api.ts';
 import { healthApi, reviewApi } from './api.ts';
+import { loadLinks } from './linkFiles.ts';
 
 const DOC_KEY = 'fukusenzu-editor:doc';
 const SETTINGS_KEY = 'fukusenzu-editor:settings';
@@ -34,6 +35,7 @@ function normalizeDoc(raw: unknown): Doc | null {
     cables: d.cables ?? [],
     regions: d.regions ?? [],
     reference: d.reference ?? [],
+    links: Array.isArray(d.links) ? d.links.filter((s): s is string => typeof s === 'string') : [],
     conditions: d.conditions ?? '',
   } as Doc;
 }
@@ -216,8 +218,12 @@ export function App() {
     const ac = new AbortController();
     reviewAc.current = ac;
     try {
+      const cur = docRef.current;
+      if (cur.links.length > 0) setReviewStatus('URL のファイルを読み込み中');
+      const linked = await loadLinks(cur.links);
+      if (ac.signal.aborted) throw new Error('中止しました。');
       const done = await reviewApi(
-        docRef.current,
+        { ...cur, reference: [...cur.reference, ...linked] },
         settings,
         (e) => {
           if (e.type === 'status') setReviewStatus(e.message);
@@ -273,7 +279,7 @@ export function App() {
     { id: 'props', label: 'プロパティ' },
     { id: 'check', label: `回路チェック${errors ? `（${errors}）` : ''}` },
     { id: 'review', label: 'AI 添削' },
-    { id: 'problem', label: `問題${doc.reference.length ? `（${doc.reference.length}）` : ''}` },
+    { id: 'problem', label: `問題${doc.reference.length + doc.links.length ? `（${doc.reference.length + doc.links.length}）` : ''}` },
   ];
 
   return (
@@ -433,7 +439,7 @@ export function App() {
               status={reviewStatus}
               progress={reviewProgress}
               error={reviewError}
-              hasReference={doc.reference.length > 0}
+              hasReference={doc.reference.length + doc.links.length > 0}
               onRun={runReview}
               onCancel={() => reviewAc.current?.abort()}
               onFocus={focus}

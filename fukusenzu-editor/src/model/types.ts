@@ -141,6 +141,8 @@ export interface Doc {
   conditions: string;
   /** 問題の単線図など（画像か PDF） */
   reference: RefFile[];
+  /** 問題の単線図の URL（PDF か画像）。保存は URL だけで、中身は開いたときに読み込んでメモリに置き、AI にも見せる */
+  links: string[];
 }
 
 export function emptyDoc(): Doc {
@@ -155,7 +157,18 @@ export function emptyDoc(): Doc {
     regions: [],
     conditions: '',
     reference: [],
+    links: [],
   };
+}
+
+/** リンクとして開いてよい URL か（http と https だけ。javascript: などは開かない） */
+export function isWebUrl(s: string): boolean {
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 export function isJointEp(ep: Endpoint): ep is { joint: string } {

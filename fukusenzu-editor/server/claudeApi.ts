@@ -2,12 +2,14 @@
 //   GET  /api/health   claude CLI があるか
 //   POST /api/convert  単線図（画像・PDF）→ 複線図
 //   POST /api/review   複線図の添削
+//   POST /api/fetch    問題の URL（PDF か画像）を取ってきて base64 で返す（ブラウザからは CORS で取れないため）
 // 応答は NDJSON（1 行 1 イベント）で、進み具合を流してから最後に done か error を送る。
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import type { Attachment } from './runClaude.ts';
 import { claudeVersion, runClaude } from './runClaude.ts';
+import { fetchRef } from './fetchRef.ts';
 import { convertPrompt, formatReport, retryPrompt, reviewPrompt, systemPrompt } from './prompts.ts';
 import type { AiDoc, AiReview } from '../src/model/aiFormat.ts';
 import { AI_DOC_SCHEMA, AI_REVIEW_SCHEMA, fromAiDoc, toAiDoc } from '../src/model/aiFormat.ts';
@@ -168,6 +170,10 @@ const handler: Handler = (req, res, next) => {
       });
     return;
   }
+  if (req.method === 'POST' && url === '/api/fetch') {
+    handleFetch(req, res);
+    return;
+  }
   const route = req.method === 'POST' && (url === '/api/convert' ? handleConvert : url === '/api/review' ? handleReview : undefined);
   if (!route) {
     res.statusCode = 404;
@@ -195,6 +201,23 @@ const handler: Handler = (req, res, next) => {
       res.end(e.message);
     });
 };
+
+function handleFetch(req: IncomingMessage, res: ServerResponse) {
+  const reply = (status: number, body: unknown) => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(body));
+  };
+  if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return reply(415, { error: 'application/json only' });
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  readJson(req)
+    .then((body) => fetchRef(String((body as { url?: unknown }).url ?? ''), ac.signal))
+    .then((file) => reply(200, file))
+    .catch((e: Error) => reply(400, { error: e.message }));
+}
 
 export function claudeApi(): Plugin {
   return {

@@ -1,41 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { Cable, Doc, RefFile } from '../model/types.ts';
+import { useMemo, useState } from 'react';
+import type { Cable, Doc } from '../model/types.ts';
 import { newId } from '../model/types.ts';
 import { placeName } from '../model/check.ts';
-import { readFileAsRef, refUrl } from '../api.ts';
+import { readFileAsRef } from '../api.ts';
+import { LinkView, RefView, UrlInput } from './refs.tsx';
 
 interface Props {
   doc: Doc;
   onCommit(doc: Doc): void;
   onReplace(doc: Doc): void;
-}
-
-function RefView({ file, onRemove }: { file: RefFile; onRemove(): void }) {
-  // URL の作成と解放を同じ effect で行う。useMemo で作ると、StrictMode の「外して付け直す」で
-  // 解放だけが走り、リンクと表示が解放済みの URL を指したままになる。
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    const u = refUrl(file);
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [file]);
-  if (!url) return null;
-  return (
-    <div className="ref-item">
-      <div className="row between">
-        <span className="small">{file.name}</span>
-        <span className="row">
-          <a href={url} target="_blank" rel="noreferrer" className="small">
-            別タブで開く
-          </a>
-          <button type="button" className="small-btn" onClick={onRemove}>
-            外す
-          </button>
-        </span>
-      </div>
-      {file.mediaType.startsWith('image/') ? <img src={url} alt={file.name} /> : <iframe src={url} title={file.name} />}
-    </div>
-  );
 }
 
 export function ProblemPanel({ doc, onCommit, onReplace }: Props) {
@@ -68,8 +41,17 @@ export function ProblemPanel({ doc, onCommit, onReplace }: Props) {
   return (
     <div className="panel-body">
       <h4>問題の単線図</h4>
-      <p className="muted small">画像（PNG、JPEG）か PDF。AI の変換と添削で、AI に見せます。公式の試験問題の PDF（材料表・配線図・施工条件の 3 ページ）をそのまま入れても読めます。</p>
+      <p className="muted small">
+        画像（PNG、JPEG、WebP）か PDF を、ファイルか URL で入れます。AI の変換と添削で AI に見せるので、解答の PDF は入れないでください。公式の試験問題の PDF（材料表・配線図・施工条件の 3 ページ）をそのまま入れても読めます。
+      </p>
+      <p className="muted small">
+        URL で入れたものは、保存（JSON・自動保存）に URL だけが残ります。中身は手元のサーバー経由で読み込んでこのページのメモリに置き、開き直すと読み込み直します。ファイルで入れたものは、JSON に中身ごと入ります。
+      </p>
       <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" multiple onChange={(e) => addFiles(e.target.files)} disabled={adding} />
+      <UrlInput existing={doc.links} onAdd={(url) => onCommit({ ...doc, links: [...doc.links, url] })} />
+      {doc.links.map((url) => (
+        <LinkView key={url} url={url} onRemove={() => onCommit({ ...doc, links: doc.links.filter((x) => x !== url) })} />
+      ))}
       {doc.reference.map((f, i) => (
         <RefView key={i} file={f} onRemove={() => onCommit({ ...doc, reference: doc.reference.filter((_, k) => k !== i) })} />
       ))}
@@ -139,3 +121,4 @@ export function ProblemPanel({ doc, onCommit, onReplace }: Props) {
     </div>
   );
 }
+

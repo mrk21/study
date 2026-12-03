@@ -524,3 +524,13 @@ table.cables td:nth-child(4) {
   color: var(--danger);
   margin: 0 0 4px;
 }
+.ref-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.url-input .row > input {
+  flex: 1;
+}
