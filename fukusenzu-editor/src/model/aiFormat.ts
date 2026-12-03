@@ -24,7 +24,7 @@ import type {
 } from './types.ts';
 import { BREAKER_POLES, DEVICE_KINDS, OUTLET_EARTHS, OUTLET_RATINGS, WIRE_COLORS, WIRE_SIZES, emptyDoc, isJointEp } from './types.ts';
 import { SUBSTITUTABLE } from './substitute.ts';
-import { hasTerminal, isBreakerKind } from './devices.ts';
+import { BLOCK_LEFT_SUFFIX, hasTerminal, isBreakerKind } from './devices.ts';
 import { recommendSleeve } from './sleeve.ts';
 import { expectedMethod, normalizeMixed } from './joinRule.ts';
 
@@ -356,7 +356,11 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
     };
     if (d.group) dev.group = d.group;
     if (d.kind === 'pilot' && d.plMode) dev.plMode = d.plMode;
-    if (d.kind === 'block') dev.terminals = d.terminals && d.terminals.length > 0 ? d.terminals : ['1', '2', '3'];
+    if (d.kind === 'block') {
+      // 「（左）」で終わる名前は左の端子の id と重なるので使わない
+      const names = (d.terminals ?? []).filter((n) => typeof n === 'string' && n && !n.endsWith(BLOCK_LEFT_SUFFIX));
+      dev.terminals = names.length > 0 ? names : ['1', '2', '3'];
+    }
     if (isBreakerKind(d.kind)) dev.poles = BREAKER_POLES.includes(d.poles as BreakerPoles) ? d.poles : '2P1E';
     if (d.substitute === true && SUBSTITUTABLE.includes(d.kind)) dev.substitute = true;
     if (d.kind === 'outlet') {

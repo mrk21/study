@@ -396,3 +396,25 @@ test('代用のリモコンリレー 2 つは、それぞれ同じ記号のラ�
   doc.wires[8].color = 'black';
   assert.ok(codes(doc).includes('color-earth'), codes(doc).join(','));
 });
+
+test('汎用の端子台の左右は中でつながる（左から入って右から出る）', () => {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'tb', kind: 'block', label: '', x: 0, y: 0, rotation: 0, terminals: ['1'] },
+    { id: 'sw', kind: 'switch', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'lamp', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+  ];
+  let i = 0;
+  const w = (a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id: `w${i++}`, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w({ device: 'src', terminal: 'L' }, { device: 'tb', terminal: '1（左）' }, 'black'),
+    w({ device: 'tb', terminal: '1' }, { device: 'sw', terminal: 'a' }, 'black'),
+    w({ device: 'sw', terminal: 'b' }, { device: 'lamp', terminal: 'L' }, 'black'),
+    w({ device: 'src', terminal: 'N' }, { device: 'lamp', terminal: 'W' }, 'white'),
+  ];
+  const report = checkDoc(doc);
+  assert.deepEqual(report.issues.filter((x) => x.level === 'error').map((x) => x.code), []);
+  assert.equal(report.rows.find((r) => r.states.join(',') === '入')?.values.lamp, true);
+  assert.equal(report.rows.find((r) => r.states.join(',') === '切')?.values.lamp, false);
+});

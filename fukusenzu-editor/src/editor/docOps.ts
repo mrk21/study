@@ -3,7 +3,7 @@
 import type { Box, BreakerPoles, Device, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
 import { POLE_ORDER, isSubstitute } from '../model/substitute.ts';
 import { isJointEp, newId } from '../model/types.ts';
-import { deviceSize, terminalDefs, terminalPos } from '../model/devices.ts';
+import { BLOCK_LEFT_SUFFIX, blockLeftId, blockTerminalNames, deviceSize, terminalDefs, terminalPos } from '../model/devices.ts';
 import { recommendSleeve } from '../model/sleeve.ts';
 import type { Selection } from './editorTypes.ts';
 
@@ -37,11 +37,13 @@ const touches = (w: Wire, pred: (ep: Endpoint) => boolean) => pred(w.a) || pred(
 // ---------------------------------------------------------------- 汎用の端子台の端子
 // 電線は端子を名前で指すので、名前を変えたら電線の端も付け替える。
 
-const isTerm = (deviceId: string, name: string) => (ep: Endpoint) => !isJointEp(ep) && ep.device === deviceId && ep.terminal === name;
+/** 汎用の端子台の 1 つの端子（右の「名前」と左の「名前（左）」の両方） */
+const isTerm = (deviceId: string, name: string) => (ep: Endpoint) =>
+  !isJointEp(ep) && ep.device === deviceId && (ep.terminal === name || ep.terminal === blockLeftId(name));
 
 function blockNames(doc: Doc, deviceId: string): string[] | undefined {
   const d = doc.devices.find((x) => x.id === deviceId);
-  return d && d.kind === 'block' ? terminalDefs(d).map((t) => t.id) : undefined;
+  return d && d.kind === 'block' ? blockTerminalNames(d) : undefined;
 }
 
 /** 端子名として使えないとき、その理由を返す。使えるなら undefined */
@@ -49,6 +51,7 @@ export function terminalNameError(name: string, others: string[]): string | unde
   const n = name.trim();
   if (!n) return '名前を入れてください';
   if (n.includes('.')) return '「.」は使えません';
+  if (n.endsWith(BLOCK_LEFT_SUFFIX)) return `「${BLOCK_LEFT_SUFFIX}」で終わる名前は使えません（左の端子の名前に使う）`;
   if (others.includes(n)) return '同じ名前の端子があります';
   return undefined;
 }
@@ -60,7 +63,8 @@ export function renameTerminal(doc: Doc, deviceId: string, index: number, name: 
   if (terminalNameError(n, names.filter((_, i) => i !== index))) return doc;
   const old = names[index];
   const match = isTerm(deviceId, old);
-  const fix = (ep: Endpoint): Endpoint => (match(ep) ? { device: deviceId, terminal: n } : ep);
+  const fix = (ep: Endpoint): Endpoint =>
+    match(ep) && !isJointEp(ep) ? { device: deviceId, terminal: ep.terminal === old ? n : blockLeftId(n) } : ep;
   return {
     ...doc,
     devices: doc.devices.map((d) => (d.id === deviceId ? { ...d, terminals: names.map((x, i) => (i === index ? n : x)) } : d)),

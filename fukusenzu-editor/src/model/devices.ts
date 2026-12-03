@@ -188,11 +188,12 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     name: 'パイロットランプ（確認表示灯）',
     short: 'PL',
     category: 'ランプ類',
-    w: 24,
+    // スイッチと同じ取付枠に付けるので、スイッチと同じ大きさで端子を左右に出す（実物も両端に差込穴がある）
+    w: 36,
     h: 24,
     terminals: [
-      { id: 'a', x: -8, y: 18 },
-      { id: 'b', x: 8, y: 18 },
+      { id: 'a', x: -26, y: 0 },
+      { id: 'b', x: 26, y: 0 },
     ],
     sim: { type: 'pilot', a: 'a', b: 'b' },
     desc: '端子 a、b（極性なし）。plMode で点灯方式（always＝常時点灯：L と N の間、same＝同時点滅：負荷と並列、opposite＝異時点滅：スイッチと並列）を指定する',
@@ -251,10 +252,11 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     category: 'スイッチ',
     w: 36,
     h: 32,
+    // 0（共通）が右、左に上から 3・1
     terminals: [
-      { id: '0', x: -26, y: 0 },
-      { id: '1', x: 26, y: -8 },
-      { id: '3', x: 26, y: 8 },
+      { id: '3', x: -26, y: -8 },
+      { id: '1', x: -26, y: 8 },
+      { id: '0', x: 26, y: 0 },
     ],
     sim: {
       type: 'switch',
@@ -272,11 +274,12 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     category: 'スイッチ',
     w: 36,
     h: 32,
+    // 左に上から 2・4、右に上から 1・3
     terminals: [
-      { id: '1', x: -26, y: -8 },
-      { id: '3', x: -26, y: 8 },
-      { id: '2', x: 26, y: -8 },
-      { id: '4', x: 26, y: 8 },
+      { id: '2', x: -26, y: -8 },
+      { id: '4', x: -26, y: 8 },
+      { id: '1', x: 26, y: -8 },
+      { id: '3', x: 26, y: 8 },
     ],
     sim: {
       type: 'switch',
@@ -306,9 +309,10 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     category: 'コンセント',
     w: 40,
     h: 40,
+    // 実物（カバーを外した形）に近い並び：ねじは左右 2 列で、ケーブルは下から入り、左下に W（白）、右下に L（黒）
     terminals: [
-      { id: 'W', x: -9, y: 26, pol: 'W' },
-      { id: 'L', x: 9, y: 26 },
+      { id: 'W', x: -12, y: 30, pol: 'W' },
+      { id: 'L', x: 12, y: 30 },
     ],
     sim: { type: 'outlet', a: 'L', b: 'W' },
     desc: '端子 W＝接地側（白）、L＝非接地側（黒）',
@@ -417,12 +421,12 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     name: '端子台（汎用）',
     short: '端子台',
     category: 'その他',
-    w: 44,
+    w: 84, // deviceSize では SUBSTITUTE_W（端子台で代用した器具と同じ幅）
     h: 70,
     terminals: [],
     sim: { type: 'none' },
     ownLabels: true,
-    desc: 'ほかに当てはまらない端子台。terminals に端子名を並べる。回路チェックでは内部の動作を考えない',
+    desc: 'ほかに当てはまらない端子台。terminals に端子名を並べる。実物と同じく端子ごとに左右 2 か所でつなげて、左右は中でつながっている。右の端子は「端子名」、左の端子は「端子名（左）」（例：1 と 1（左））。回路チェックでは内部の動作を考えない',
   },
   motor: {
     kind: 'motor',
@@ -479,8 +483,18 @@ function breakerTerminals(device: Pick<Device, 'poles'>): TerminalDef[] {
   });
 }
 
-/** いつもつながっている端子の組（遮断器の極ごとの電源側と負荷側） */
-export function throughPairs(device: Pick<Device, 'kind' | 'poles'>): [string, string][] {
+/** 汎用の端子台の端子名（指定がなければ 1、2、3） */
+export function blockTerminalNames(device: Pick<Device, 'terminals'>): string[] {
+  return device.terminals && device.terminals.length > 0 ? device.terminals : ['1', '2', '3'];
+}
+
+/** 汎用の端子台の左の端子の id。右の端子は端子名のまま（前の版で右にだけあった電線がそのまま残る） */
+export const BLOCK_LEFT_SUFFIX = '（左）';
+export const blockLeftId = (name: string) => `${name}${BLOCK_LEFT_SUFFIX}`;
+
+/** いつもつながっている端子の組（遮断器の極ごとの電源側と負荷側、汎用の端子台の左右） */
+export function throughPairs(device: Pick<Device, 'kind' | 'poles' | 'terminals'>): [string, string][] {
+  if (device.kind === 'block') return blockTerminalNames(device).map((n) => [n, blockLeftId(n)]);
   if (!isBreakerKind(device.kind)) return [];
   return breakerPoles(device).map((p) => [`${p}_in`, `${p}_out`]);
 }
@@ -489,19 +503,20 @@ type OutletProps = Pick<Device, 'rating' | 'earth' | 'ports'>;
 
 export const is250V = (d: OutletProps) => (d.rating ?? '15A125V').endsWith('250V');
 
-/** 埋込コンセントの端子：125V は W・L、250V は X・Y。接地付きなら E */
+/**
+ * 埋込コンセントの端子：125V は W・L、250V は X・Y（W↔X、L↔Y が同じ位置）。接地付きなら E。
+ * 実物に近い並び：接地なしは左右（正面から見て左が W）。接地付きは W 側に上から L・W、反対側に E
+ */
 function outletTerminals(device: OutletProps): TerminalDef[] {
-  const terms: TerminalDef[] = is250V(device)
-    ? [
-        { id: 'X', x: -9, y: 22 },
-        { id: 'Y', x: 9, y: 22 },
-      ]
-    : [
-        { id: 'W', x: -9, y: 22, pol: 'W' },
-        { id: 'L', x: 9, y: 22 },
-      ];
-  if ((device.earth ?? 'none') !== 'none') terms.push({ id: 'E', x: 24, y: 0, pol: 'E' });
-  return terms;
+  const hv = is250V(device);
+  const w: TerminalDef = hv ? { id: 'X', x: -26, y: 0 } : { id: 'W', x: -26, y: 0, pol: 'W' };
+  const l: TerminalDef = { id: hv ? 'Y' : 'L', x: 26, y: 0 };
+  if ((device.earth ?? 'none') === 'none') return [w, l];
+  return [
+    { ...l, x: -26, y: -8 },
+    { ...w, y: 8 },
+    { id: 'E', x: 26, y: 0, pol: 'E' },
+  ];
 }
 
 /** 単線図の傍記（例：2 20A 250V E）。15A125V・接地なし・1 口なら空 */
@@ -550,9 +565,14 @@ function realTerminalDefs(device: TermProps): TerminalDef[] {
   if (device.kind === 'outlet') return outletTerminals(device);
   if (isBreakerKind(device.kind)) return breakerTerminals(device);
   if (device.kind === 'block') {
-    const names = device.terminals && device.terminals.length > 0 ? device.terminals : ['1', '2', '3'];
+    // 端子ごとに右（端子名）と左（端子名（左））。中でつながる（throughPairs）
+    const names = blockTerminalNames(device);
     const top = -((names.length - 1) * 20) / 2;
-    return names.map((id, i) => ({ id, x: 22, y: top + i * 20 }));
+    // 幅は端子台で代用した器具と同じ
+    return names.flatMap((id, i) => [
+      { id, x: SUBSTITUTE_W / 2, y: top + i * 20 },
+      { id: blockLeftId(id), x: -SUBSTITUTE_W / 2, y: top + i * 20 },
+    ]);
   }
   return DEVICE_DEFS[device.kind].terminals;
 }
@@ -562,8 +582,8 @@ export function deviceSize(device: TermProps): { w: number; h: number } {
   if (isSubstitute(device)) return { w: SUBSTITUTE_W, h: terminalDefs(device).length * 20 };
   if (isBreakerKind(device.kind)) return { w: def.w, h: breakerPoles(device).length * 20 + 30 };
   if (device.kind === 'block') {
-    const n = terminalDefs(device).length;
-    return { w: def.w, h: Math.max(40, n * 20 + 20) };
+    const n = blockTerminalNames(device).length;
+    return { w: SUBSTITUTE_W, h: Math.max(40, n * 20 + 20) };
   }
   return { w: def.w, h: def.h };
 }

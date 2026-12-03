@@ -47,16 +47,23 @@ function substituteBody(device: Device): ReactNode {
   const texts = substituteTerminals(device, terminalDefs({ ...device, substitute: false }));
   const { w, h } = deviceSize(device);
   const one = terms.length === 1;
+  // 題名と「端子台で代用」の 2 行は、ひとまとまりで立てる（1 行ずつ立てると、90° 回したとき横に並んで重なる）。
+  // 縦にした 1 端子の区画（幅 20）には立てた文字が入らないので、そのときは区画と一緒に回す
+  const side = rot === 90 || rot === 270;
+  const upright = !side || h >= 40;
+  const label = upright && rot ? `translate(-12 0) rotate(${-rot})` : 'translate(-12 0)';
   return (
     <>
       <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
       {line(w / 2 - 24, -h / 2, w / 2 - 24, h / 2, 'div')}
-      <T x={-12} y={one ? -3 : -4} rot={rot} size={8} weight={700}>
-        {substituteTitle(device)}
-      </T>
-      <T x={-12} y={one ? 6 : 7} rot={rot} size={one ? 5 : 6} fill="#666">
-        端子台で代用
-      </T>
+      <g transform={label}>
+        <T x={0} y={one ? -3 : -4} rot={0} size={8} weight={700}>
+          {substituteTitle(device)}
+        </T>
+        <T x={0} y={one ? 6 : 7} rot={0} size={one ? 5 : 6} fill="#666">
+          端子台で代用
+        </T>
+      </g>
       {terms.map((t, i) =>
         texts[i]?.text ? (
           <T key={t.id} x={w / 2 - 14} y={t.y} rot={rot} size={8} weight={700}>
@@ -169,11 +176,13 @@ function bodyFor(device: Device): ReactNode {
         </>
       );
     case 'pilot':
+      // スイッチと同じ形の枠（取付枠の 1 個分）に、ランプの丸と PL
       return (
         <>
-          {circleLeads(11, terms)}
-          <circle r={11} fill={fill} stroke={STROKE} strokeWidth={1.4} />
-          <T x={0} y={0} rot={rot} size={8} weight={700}>
+          {terms.map((t, i) => line(Math.sign(t.x) * (w / 2), t.y, t.x, t.y, `l${i}`))}
+          <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={4} fill={fill} stroke={STROKE} strokeWidth={1.4} />
+          <circle r={9} fill={fill} stroke={STROKE} strokeWidth={1.2} />
+          <T x={0} y={0} rot={rot} size={7} weight={700}>
             PL
           </T>
         </>
@@ -188,15 +197,16 @@ function bodyFor(device: Device): ReactNode {
         <>
           {terms.map((t, i) => line(Math.sign(t.x) * (w / 2), t.y, t.x, t.y, `l${i}`))}
           <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={4} fill={fill} stroke={STROKE} strokeWidth={1.4} />
-          <circle cx={suffix ? -6 : 0} cy={0} r={5} fill={STROKE} />
+          <circle cx={suffix ? -4 : 0} cy={0} r={5} fill={STROKE} />
           {suffix && (
-            <T x={7} y={0} rot={rot} size={11} weight={700}>
+            <T x={6} y={0} rot={rot} size={11} weight={700}>
               {suffix}
             </T>
           )}
           {device.kind !== 'switch' && device.kind !== 'switchH'
             ? terms.map((t) => (
-                <T key={`n${t.id}`} x={t.x - Math.sign(t.x) * 13} y={t.y} rot={rot} size={7} fill="#555">
+                // 傍記（右寄り）と同じ高さの右の端子名は、傍記とくっつかないよう少し上に書く（3路の 0）
+                <T key={`n${t.id}`} x={t.x - Math.sign(t.x) * 13} y={t.x > 0 && t.y === 0 ? -9 : t.y} rot={rot} size={7} fill="#555">
                   {t.id}
                 </T>
               ))
@@ -209,8 +219,7 @@ function bodyFor(device: Device): ReactNode {
       const hv = is250V(device);
       return (
         <>
-          {circleLeads(16, terms.filter((t) => t.id !== 'E'))}
-          {terms.some((t) => t.id === 'E') && line(16, 0, 24, 0, 'le')}
+          {terms.map((t, i) => line(Math.sign(t.x) * Math.sqrt(16 * 16 - t.y * t.y), t.y, t.x, t.y, `l${i}`))}
           <circle r={16} fill={fill} stroke={STROKE} strokeWidth={1.6} />
           {hv ? (
             <>
@@ -218,9 +227,10 @@ function bodyFor(device: Device): ReactNode {
               {line(3, 0, 9, 0, 'b2')}
             </>
           ) : (
+            // 刃受：接地側（W、左）の穴が長い（実物は 9 mm と 7 mm）
             <>
-              {line(-5, -7, -5, 7, 'b1')}
-              {line(5, -7, 5, 7, 'b2')}
+              {line(-5, -8, -5, 8, 'b1')}
+              {line(5, -6, 5, 6, 'b2')}
             </>
           )}
           {note && (
@@ -237,8 +247,8 @@ function bodyFor(device: Device): ReactNode {
           {terms.map((t, i) => line(t.x, h / 2, t.x, t.y, `l${i}`))}
           <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={6} fill={fill} stroke={STROKE} strokeWidth={1.4} />
           <circle r={12} fill={fill} stroke={STROKE} strokeWidth={1.4} />
-          {line(-4, -5, -4, 5, 'b1')}
-          {line(4, -5, 4, 5, 'b2')}
+          {line(-4, -6, -4, 6, 'b1')}
+          {line(4, -4.5, 4, 4.5, 'b2')}
         </>
       );
     case 'autoBlink':
@@ -359,15 +369,21 @@ function bodyFor(device: Device): ReactNode {
         </>
       );
     case 'block': {
-      const title = '端子台';
+      // 端子ごとに 1 段。左右の端（ねじ）に電線をつなぎ、段の真ん中に端子名を書く
+      const rows = terms.filter((t) => t.x > 0);
+      // 「端子台」は上の余白（高さ 10）に書く。縦にすると余白の幅が 10 になり立てた文字が入らず端子名と重なるので、端子台と一緒に回す
+      const side = rot === 90 || rot === 270;
       return (
         <>
           <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
-          <T x={-10} y={0} rot={rot} size={8} weight={700}>
-            {title}
+          <T x={0} y={-h / 2 + 7} rot={side ? 0 : rot} size={7} weight={700}>
+            端子台
           </T>
-          {terms.map((t) => (
-            <T key={t.id} x={t.x - 11} y={t.y} rot={rot} size={8} weight={700}>
+          {rows.slice(1).map((t, i) => (
+            <line key={`s${i}`} x1={-w / 2} y1={t.y - 10} x2={w / 2} y2={t.y - 10} stroke="#cbd5e1" strokeWidth={1} />
+          ))}
+          {rows.map((t) => (
+            <T key={t.id} x={0} y={t.y} rot={rot} size={8} weight={700}>
               {t.id}
             </T>
           ))}

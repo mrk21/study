@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Box, BreakerPoles, Device, Doc, JoinMethod, MixedRule, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
 import { SUBSTITUTABLE } from '../model/substitute.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
-import { DEVICE_DEFS, isBreakerKind, terminalDefs } from '../model/devices.ts';
+import { DEVICE_DEFS, blockTerminalNames, isBreakerKind, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
 import { applyBoxRule, expectedMethod, METHOD_NAME, otherMethod, ruleText } from '../model/joinRule.ts';
 import { endpointName } from '../model/check.ts';
@@ -441,10 +441,10 @@ function MethodSelect({ value, onChange }: { value: JoinMethod; onChange(m: Join
 }
 
 function BlockTerminals({ doc, device, onCommit }: { doc: Doc; device: Device; onCommit(doc: Doc): void }) {
-  const names = terminalDefs(device).map((t) => t.id);
+  const names = blockTerminalNames(device);
   return (
     <div className="block-terms">
-      <span className="small">端子（図の上から順）</span>
+      <span className="small">端子（図の上から順。左右どちらにもつなげて、左右は中でつながる）</span>
       {names.map((n, i) => {
         const wires = wiresAtTerminal(doc, device.id, n);
         return (
