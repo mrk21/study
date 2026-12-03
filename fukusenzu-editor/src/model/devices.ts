@@ -2,7 +2,7 @@
 // 端子の割り当ては、令和 8 年度上期の公式解答（No.1、3、4、5、8、13 の複線図）と
 // 試験に出た接点の図（四路は R8 上 問 50）で確かめたもの。
 
-import type { Device, DeviceKind, Point, Rotation } from './types.ts';
+import type { BreakerPoles, Device, DeviceKind, Point, Rotation } from './types.ts';
 
 export interface TerminalDef {
   id: string;
@@ -12,15 +12,24 @@ export interface TerminalDef {
   pol?: 'W' | 'E';
   /** 白の指定はないが、接地側につなぐ必要がある端子（確認表示灯内蔵スイッチの 3） */
   needsN?: boolean;
+  /** つながっていなくてよい端子（リモコンリレーの操作側など、試験では施工省略の側） */
+  optional?: boolean;
 }
 
 export type SwitchState = { name: string; closed: [string, string][] };
 
 export type SimSpec =
-  | { type: 'source'; potentials: Record<string, number> }
+  | {
+      type: 'source';
+      potentials: Record<string, number>;
+      /** 100V の非接地側の端子。ここからスイッチ・コンセントまでの電線は黒（施工条件の通常の指定） */
+      line100?: string;
+    }
   | { type: 'lamp'; a: string; b: string }
   | { type: 'pilot'; a: string; b: string }
   | { type: 'outlet'; a: string; b: string }
+  /** 遮断器：いつも閉じていて、極ごとに電源側と負荷側がつながる（throughPairs） */
+  | { type: 'through' }
   | {
       type: 'switch';
       states: SwitchState[];
@@ -31,7 +40,7 @@ export type SimSpec =
     }
   | { type: 'none' };
 
-export type Category = '電源' | 'ランプ類' | 'スイッチ' | 'コンセント' | '端子台' | 'その他';
+export type Category = '電源' | 'ランプ類' | 'スイッチ' | 'コンセント' | '制御' | 'その他';
 
 export interface DeviceDef {
   kind: DeviceKind;
@@ -45,6 +54,8 @@ export interface DeviceDef {
   sim: SimSpec;
   /** AI に渡す説明（端子の意味） */
   desc: string;
+  /** 端子名を図記号の中に自分で描く（キャンバスは端子名を描かない） */
+  ownLabels?: boolean;
 }
 
 const ONOFF = (a: string, b: string): SwitchState[] => [
@@ -69,7 +80,7 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
       { id: 'N', x: 40, y: -10 },
       { id: 'L', x: 40, y: 10 },
     ],
-    sim: { type: 'source', potentials: { L: 1, N: 0 } },
+    sim: { type: 'source', potentials: { L: 1, N: 0 }, line100: 'L' },
     desc: '端子 N＝接地側（白）、L＝非接地側（黒）',
   },
   source200: {
@@ -100,6 +111,32 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     ],
     sim: { type: 'source', potentials: { R: 1, S: 0, T: -1 } },
     desc: '三相 200V。端子 R＝赤、S＝白（接地側）、T＝黒（公式解答の例）',
+  },
+  // 遮断器：電源側（_in）と負荷側（_out）に端子があり、中で極ごとにつながる。端子は poles で決まる（breakerTerminals）。
+  // 技能試験では端子台で代用することが多い（R8 上期 No.4、No.5）が、ここでは本物の形で描く。
+  breaker: {
+    kind: 'breaker',
+    name: '配線用遮断器（B）',
+    short: 'B',
+    category: '電源',
+    w: 64,
+    h: 60,
+    terminals: [],
+    sim: { type: 'through' },
+    ownLabels: true,
+    desc: '単線図の B。左が電源側（端子名の末尾 _in）、右が負荷側（_out）で、中で同じ極どうしがつながる。poles で極を選ぶ：2P1E（100V、極 N・L）、2P2E（単相 200V、極 L1・L2）、3P3E（三相 200V、極 R・S・T）。N は接地側（白、施工条件「記号 N の端子に白」）',
+  },
+  elcb: {
+    kind: 'elcb',
+    name: '漏電遮断器（BE）',
+    short: 'BE',
+    category: '電源',
+    w: 64,
+    h: 60,
+    terminals: [],
+    sim: { type: 'through' },
+    ownLabels: true,
+    desc: '単線図の BE（過負荷保護付）。端子と poles は breaker と同じ（_in＝電源側、_out＝負荷側。2P1E は N・L、2P2E は L1・L2、3P3E は R・S・T）',
   },
   receptacle: {
     kind: 'receptacle',
@@ -249,6 +286,7 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     },
     desc: '端子 1、2、3、4。「1-2 と 3-4（まっすぐ）」と「1-4 と 2-3（たすき掛け）」が切り替わる',
   },
+  // 埋込コンセント：定格・接地・口数はプロパティで選ぶ。端子は定格と接地で決まる（outletTerminals）
   outlet: {
     kind: 'outlet',
     name: '埋込コンセント',
@@ -256,42 +294,9 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     category: 'コンセント',
     w: 36,
     h: 36,
-    terminals: [
-      { id: 'W', x: -9, y: 22, pol: 'W' },
-      { id: 'L', x: 9, y: 22 },
-    ],
+    terminals: [],
     sim: { type: 'outlet', a: 'L', b: 'W' },
-    desc: '端子 W＝接地側極（白、「W」と表示）、L＝非接地側（黒）',
-  },
-  outletE: {
-    kind: 'outletE',
-    name: '接地極付コンセント（E、EET）',
-    short: 'コンセントE',
-    category: 'コンセント',
-    w: 36,
-    h: 36,
-    terminals: [
-      { id: 'W', x: -9, y: 22, pol: 'W' },
-      { id: 'L', x: 9, y: 22 },
-      { id: 'E', x: 24, y: 0, pol: 'E' },
-    ],
-    sim: { type: 'outlet', a: 'L', b: 'W' },
-    desc: '端子 W＝接地側極（白）、L＝非接地側（黒）、E＝接地極（緑の接地線）',
-  },
-  outlet250: {
-    kind: 'outlet250',
-    name: '接地極付コンセント 20A250V',
-    short: '250V',
-    category: 'コンセント',
-    w: 36,
-    h: 36,
-    terminals: [
-      { id: 'X', x: -9, y: 22 },
-      { id: 'Y', x: 9, y: 22 },
-      { id: 'E', x: 24, y: 0, pol: 'E' },
-    ],
-    sim: { type: 'outlet', a: 'X', b: 'Y' },
-    desc: '200V 用。端子 X、Y（極性なし）、E＝接地極（緑）',
+    desc: '埋込コンセント。rating（定格）：15A125V（既定、傍記なし）、20A125V（傍記 20A）、15A250V（傍記 250V）、20A250V（傍記 20A 250V）。earth：none（既定）、E（接地極付）、ET（接地端子付）、EET（接地極付接地端子付）。ports：口数（既定 1、傍記 2 なら 2）。125V は端子 W＝接地側極（白、「W」と表示）、L＝非接地側（黒）。250V は端子 X、Y（どちらも非接地側、極性なし）。earth が none 以外なら端子 E＝接地（緑の接地線）',
   },
   outletExposed: {
     kind: 'outletExposed',
@@ -307,17 +312,19 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
     sim: { type: 'outlet', a: 'L', b: 'W' },
     desc: '端子 W＝接地側（白）、L＝非接地側（黒）',
   },
+  // 自動点滅器・タイムスイッチ・リモコンリレーは実物の形。端子の記号は、R8 上期 No.13・No.3・No.8 の図 2
+  // （試験では端子台で代用するが、実物の内部結線と端子の記号が同じ図に載っている）。
   autoBlink: {
     kind: 'autoBlink',
-    name: '自動点滅器（端子台で代用）',
+    name: '自動点滅器（A）',
     short: '自動点滅器',
-    category: '端子台',
-    w: 44,
+    category: '制御',
+    w: 70,
     h: 70,
     terminals: [
-      { id: '1', x: 22, y: -20 },
-      { id: '2', x: 22, y: 0, pol: 'W' },
-      { id: '3', x: 22, y: 20 },
+      { id: '1', x: 35, y: -20 },
+      { id: '2', x: 35, y: 0, pol: 'W' },
+      { id: '3', x: 35, y: 20 },
     ],
     sim: {
       type: 'switch',
@@ -327,19 +334,20 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
       ],
       supply: ['1', '2'],
     },
-    desc: '端子台 1＝非接地側（黒）、2＝接地側（白）、3＝負荷（ランプ類）へ。暗いとき 1 と 3 がつながる（R8 上 No.13 の公式解答）',
+    ownLabels: true,
+    desc: '端子 1＝非接地側（黒）、2＝接地側（白。施工条件「記号 2 の端子に白」）、3＝負荷（ランプ類）へ。内部は 1 から CdS 回路を通って 2、1 と 3 の間が接点で、暗いときにつながる（R8 上期 No.13 の図 2）',
   },
   timeSwitch: {
     kind: 'timeSwitch',
-    name: 'タイムスイッチ（端子台で代用）',
+    name: 'タイムスイッチ（TS）',
     short: 'TS',
-    category: '端子台',
-    w: 44,
+    category: '制御',
+    w: 70,
     h: 70,
     terminals: [
-      { id: 'S1', x: 22, y: -20 },
-      { id: 'S2', x: 22, y: 0, pol: 'W' },
-      { id: 'L1', x: 22, y: 20 },
+      { id: 'S1', x: 35, y: -20 },
+      { id: 'S2', x: 35, y: 0, pol: 'W' },
+      { id: 'L1', x: 35, y: 20 },
     ],
     sim: {
       type: 'switch',
@@ -349,31 +357,70 @@ export const DEVICE_DEFS: Record<DeviceKind, DeviceDef> = {
       ],
       supply: ['S1', 'S2'],
     },
-    desc: '端子台 S1＝非接地側（黒）、S2＝接地側（白）、L1＝負荷へ。負荷の白は S2 からつないでよい（R8 上 No.3 の公式解答）',
+    ownLabels: true,
+    desc: '端子 S1＝非接地側（黒）、S2＝接地側（白。施工条件「記号 S2 の端子に白」）、L1＝負荷へ。内部は S1 からモーター（M）を通って S2、S1 と L1 の間が接点（R8 上期 No.3 の図 2）。負荷の白は S2 からつないでよい（公式解答）',
   },
   remoteRelay: {
     kind: 'remoteRelay',
-    name: 'リモコンリレー（端子台で代用）',
+    name: 'リモコンリレー',
     short: 'RY',
-    category: '端子台',
-    w: 44,
-    h: 44,
+    category: '制御',
+    w: 70,
+    h: 50,
     terminals: [
-      { id: 'a', x: 22, y: -10 },
-      { id: 'b', x: 22, y: 10 },
+      { id: 'a', x: 35, y: -10 },
+      { id: 'b', x: 35, y: 10 },
+      { id: 'c1', x: -35, y: -10, optional: true },
+      { id: 'c2', x: -35, y: 10, optional: true },
     ],
     sim: { type: 'switch', states: ONOFF('a', 'b') },
-    desc: '端子台の 2 端子（極性なし）。片切スイッチと同じに結線する（R8 上 No.8 の公式解答）。記号はリモコンスイッチの記号（イ、ロ…）にそろえる',
+    ownLabels: true,
+    desc: '右が主回路側の接点 a、b（極性なし。片切スイッチと同じに結線する）。左が操作側（コイル）c1、c2 で、リモコントランス・リモコンスイッチへ（試験では施工省略なので、つながなくてよい）。label はリモコンスイッチの記号（イ、ロ…）にそろえる（R8 上期 No.8 の図 2 と公式解答）',
+  },
+  remoteTrans: {
+    kind: 'remoteTrans',
+    name: 'リモコン変圧器（T R）',
+    short: 'リモコン変圧器',
+    category: '制御',
+    w: 60,
+    h: 44,
+    terminals: [
+      { id: 'P1', x: -30, y: -8 },
+      { id: 'P2', x: -30, y: 8 },
+      { id: 'S1', x: 30, y: -8 },
+      { id: 'S2', x: 30, y: 8 },
+    ],
+    sim: { type: 'none' },
+    ownLabels: true,
+    desc: '単線図で丸に T、傍記 R のもの（JIS C 0303 の小形変圧器で、R＝リモコン変圧器）。左が一次側 P1、P2（100V の電源へ）、右が二次側 S1、S2（リモコンスイッチ・リモコンリレーの操作側へ）。R8 上期 No.8 では施工省略。回路チェックでは中の動作を計算しない',
+  },
+  // リモコンスイッチ（2 本式）。Panasonic の用語辞典「リモコンスイッチ」：口出線が 2 本で、リレー側が赤、変圧器側が白。
+  // 接点は押している間だけ閉じ、リレーはそのパルスで入・切が切り替わる。24V の操作回路だけにあり、主回路の計算には入らない。
+  remoteSwitch: {
+    kind: 'remoteSwitch',
+    name: 'リモコンスイッチ（● R）',
+    short: 'リモコンスイッチ',
+    category: '制御',
+    w: 40,
+    h: 26,
+    terminals: [
+      { id: 'TR', x: -28, y: 0 },
+      { id: 'RY', x: 28, y: 0 },
+    ],
+    sim: { type: 'none' },
+    ownLabels: true,
+    desc: '2 本式のリモコンスイッチ。端子 TR＝変圧器側（白の口出線）、RY＝リレー側（赤の口出線）。押している間だけ閉じ、リモコンリレーの入・切を切り替える。結線はリモコン変圧器の二次側 → TR、RY → リモコンリレーの操作側 c1、リレーの c2 → 変圧器の二次側のもう一方。label は操作するリモコンリレーと同じ記号（イ、ロ…）。主回路の点灯の計算には入らない（リレーの入・切で計算する）。R8 上期 No.8 では施工省略',
   },
   block: {
     kind: 'block',
     name: '端子台（汎用）',
     short: '端子台',
-    category: '端子台',
+    category: 'その他',
     w: 44,
     h: 70,
     terminals: [],
     sim: { type: 'none' },
+    ownLabels: true,
     desc: 'ほかに当てはまらない端子台。terminals に端子名を並べる。回路チェックでは内部の動作を考えない',
   },
   motor: {
@@ -409,7 +456,83 @@ export function deviceDef(kind: DeviceKind): DeviceDef {
 }
 
 /** 汎用の端子台は端子の数が変わるので、器具ごとに端子を求める */
-export function terminalDefs(device: Pick<Device, 'kind' | 'terminals'>): TerminalDef[] {
+const POLE_NAMES: Record<BreakerPoles, string[]> = { '2P1E': ['N', 'L'], '2P2E': ['L1', 'L2'], '3P3E': ['R', 'S', 'T'] };
+
+export const isBreakerKind = (kind: DeviceKind) => kind === 'breaker' || kind === 'elcb';
+
+/** 遮断器の極の名前（上から） */
+export function breakerPoles(device: Pick<Device, 'poles'>): string[] {
+  return POLE_NAMES[device.poles ?? '2P1E'] ?? POLE_NAMES['2P1E'];
+}
+
+/** 遮断器の端子：左に電源側（極_in）、右に負荷側（極_out）。N は接地側 */
+function breakerTerminals(device: Pick<Device, 'poles'>): TerminalDef[] {
+  const poles = breakerPoles(device);
+  const top = -((poles.length - 1) * 20) / 2;
+  return poles.flatMap((p, i) => {
+    const pol = p === 'N' ? ({ pol: 'W' } as const) : {};
+    return [
+      { id: `${p}_in`, x: -32, y: top + i * 20, ...pol },
+      { id: `${p}_out`, x: 32, y: top + i * 20, ...pol },
+    ];
+  });
+}
+
+/** いつもつながっている端子の組（遮断器の極ごとの電源側と負荷側） */
+export function throughPairs(device: Pick<Device, 'kind' | 'poles'>): [string, string][] {
+  if (!isBreakerKind(device.kind)) return [];
+  return breakerPoles(device).map((p) => [`${p}_in`, `${p}_out`]);
+}
+
+type OutletProps = Pick<Device, 'rating' | 'earth' | 'ports'>;
+
+export const is250V = (d: OutletProps) => (d.rating ?? '15A125V').endsWith('250V');
+
+/** 埋込コンセントの端子：125V は W・L、250V は X・Y。接地付きなら E */
+function outletTerminals(device: OutletProps): TerminalDef[] {
+  const terms: TerminalDef[] = is250V(device)
+    ? [
+        { id: 'X', x: -9, y: 22 },
+        { id: 'Y', x: 9, y: 22 },
+      ]
+    : [
+        { id: 'W', x: -9, y: 22, pol: 'W' },
+        { id: 'L', x: 9, y: 22 },
+      ];
+  if ((device.earth ?? 'none') !== 'none') terms.push({ id: 'E', x: 24, y: 0, pol: 'E' });
+  return terms;
+}
+
+/** 単線図の傍記（例：2 20A 250V E）。15A125V・接地なし・1 口なら空 */
+export function outletNote(device: OutletProps): string {
+  const parts: string[] = [];
+  if ((device.ports ?? 1) > 1) parts.push(String(device.ports));
+  const r = device.rating ?? '15A125V';
+  if (r === '20A125V') parts.push('20A');
+  else if (r === '15A250V') parts.push('250V');
+  else if (r === '20A250V') parts.push('20A 250V');
+  if ((device.earth ?? 'none') !== 'none') parts.push(device.earth as string);
+  return parts.join(' ');
+}
+
+/** 器具ごとの動作。埋込コンセントは定格で端子が変わる */
+export function simSpec(device: Pick<Device, 'kind'> & OutletProps): SimSpec {
+  if (device.kind === 'outlet' && is250V(device)) return { type: 'outlet', a: 'X', b: 'Y' };
+  return DEVICE_DEFS[device.kind].sim;
+}
+
+/** 前の版の器具の種類を、今の形に直す（2 口・接地極付・20A250V はプロパティになった） */
+export function migrateDevice(d: Device): Device {
+  const kind = d.kind as string;
+  if (kind === 'outlet2') return { ...d, kind: 'outlet', ports: 2 };
+  if (kind === 'outletE') return { ...d, kind: 'outlet', earth: 'E' };
+  if (kind === 'outlet250') return { ...d, kind: 'outlet', rating: '20A250V', earth: 'E' };
+  return d;
+}
+
+export function terminalDefs(device: Pick<Device, 'kind' | 'terminals' | 'poles'> & OutletProps): TerminalDef[] {
+  if (device.kind === 'outlet') return outletTerminals(device);
+  if (isBreakerKind(device.kind)) return breakerTerminals(device);
   if (device.kind === 'block') {
     const names = device.terminals && device.terminals.length > 0 ? device.terminals : ['1', '2', '3'];
     const top = -((names.length - 1) * 20) / 2;
@@ -418,8 +541,9 @@ export function terminalDefs(device: Pick<Device, 'kind' | 'terminals'>): Termin
   return DEVICE_DEFS[device.kind].terminals;
 }
 
-export function deviceSize(device: Pick<Device, 'kind' | 'terminals'>): { w: number; h: number } {
+export function deviceSize(device: Pick<Device, 'kind' | 'terminals' | 'poles'> & OutletProps): { w: number; h: number } {
   const def = DEVICE_DEFS[device.kind];
+  if (isBreakerKind(device.kind)) return { w: def.w, h: breakerPoles(device).length * 20 + 30 };
   if (device.kind === 'block') {
     const n = terminalDefs(device).length;
     return { w: def.w, h: Math.max(40, n * 20 + 20) };
@@ -451,7 +575,7 @@ export function hasTerminal(device: Device, terminalId: string): boolean {
   return terminalDefs(device).some((t) => t.id === terminalId);
 }
 
-export const CATEGORIES: Category[] = ['電源', 'ランプ類', 'スイッチ', 'コンセント', '端子台', 'その他'];
+export const CATEGORIES: Category[] = ['電源', 'ランプ類', 'スイッチ', 'コンセント', '制御', 'その他'];
 
 export function isLampKind(kind: DeviceKind): boolean {
   return DEVICE_DEFS[kind].sim.type === 'lamp';

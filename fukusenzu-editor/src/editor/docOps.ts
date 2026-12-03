@@ -1,6 +1,6 @@
 // 複線図データを変える操作（すべて新しい Doc を返す）。
 
-import type { Box, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
+import type { Box, BreakerPoles, Device, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
 import { isJointEp, newId } from '../model/types.ts';
 import { terminalDefs, terminalPos } from '../model/devices.ts';
 import { recommendSleeve } from '../model/sleeve.ts';
@@ -85,6 +85,40 @@ export function removeTerminal(doc: Doc, deviceId: string, index: number): Doc {
     ...doc,
     devices: doc.devices.map((d) => (d.id === deviceId ? { ...d, terminals: names.filter((_, i) => i !== index) } : d)),
     wires: doc.wires.filter((w) => !touches(w, match)),
+  };
+}
+
+/** 埋込コンセントの定格・接地・口数を変える。125V と 250V を切り替えたら、同じ位置の端子（W↔X、L↔Y）へ電線を付け替える */
+export function setOutletProps(doc: Doc, deviceId: string, patch: Pick<Device, 'rating' | 'earth' | 'ports'>): Doc {
+  const d = doc.devices.find((x) => x.id === deviceId);
+  if (!d) return doc;
+  const next = { ...d, ...patch };
+  const rename: Record<string, string> = { W: 'X', L: 'Y', X: 'W', Y: 'L' };
+  const keep = new Set(terminalDefs(next).map((t) => t.id));
+  const fix = (ep: Endpoint): Endpoint => {
+    if (isJointEp(ep) || ep.device !== deviceId || keep.has(ep.terminal)) return ep;
+    const to = rename[ep.terminal];
+    return to && keep.has(to) ? { device: deviceId, terminal: to } : ep;
+  };
+  const gone = (ep: Endpoint) => !isJointEp(ep) && ep.device === deviceId && !keep.has(ep.terminal);
+  return {
+    ...doc,
+    devices: doc.devices.map((x) => (x.id === deviceId ? next : x)),
+    wires: doc.wires.map((w) => ({ ...w, a: fix(w.a), b: fix(w.b) })).filter((w) => !touches(w, gone)),
+  };
+}
+
+/** 遮断器の極を変える。なくなる端子（2P1E の N など）につながっていた電線は消す */
+export function setBreakerPoles(doc: Doc, deviceId: string, poles: BreakerPoles): Doc {
+  const d = doc.devices.find((x) => x.id === deviceId);
+  if (!d) return doc;
+  const next = { ...d, poles };
+  const keep = new Set(terminalDefs(next).map((t) => t.id));
+  const gone = (ep: Endpoint) => !isJointEp(ep) && ep.device === deviceId && !keep.has(ep.terminal);
+  return {
+    ...doc,
+    devices: doc.devices.map((x) => (x.id === deviceId ? next : x)),
+    wires: doc.wires.filter((w) => !touches(w, gone)),
   };
 }
 

@@ -1,6 +1,6 @@
 // AI に渡すプロンプト。複線図のルールは、../電気回路.md と令和 8 年度上期の公式解答で確かめた内容だけを書く。
 
-import { CATEGORIES, DEVICE_DEFS } from '../src/model/devices.ts';
+import { CATEGORIES, DEVICE_DEFS, isBreakerKind } from '../src/model/devices.ts';
 import type { CheckReport } from '../src/model/check.ts';
 import type { AiDoc, IdMap } from '../src/model/aiFormat.ts';
 
@@ -10,7 +10,14 @@ function deviceCatalog(): string {
     lines.push(`## ${cat}`);
     for (const def of Object.values(DEVICE_DEFS)) {
       if (def.category !== cat) continue;
-      const terms = def.kind === 'block' ? '（terminals で指定）' : def.terminals.map((t) => t.id).join(', ');
+      const terms =
+        def.kind === 'block'
+          ? '（terminals で指定）'
+          : def.kind === 'outlet'
+            ? '（rating で決まる。125V：W, L／250V：X, Y。earth が none 以外なら E も）'
+            : isBreakerKind(def.kind)
+            ? '（poles で決まる。2P1E：N_in, L_in, N_out, L_out／2P2E：L1_in, L2_in, L1_out, L2_out／3P3E：R_in, S_in, T_in, R_out, S_out, T_out）'
+            : def.terminals.map((t) => t.id).join(', ');
       lines.push(`- ${def.kind}（${def.name}）端子 [${terms}]：${def.desc}`);
     }
   }
@@ -23,7 +30,7 @@ const RULES = `# 複線図のルール
 3. 帰り線：スイッチから、そのスイッチで操作するランプ類へつなぐ。単線図の同じ記号（イ、ロ、ハ…）どうしが対応する。
 4. 電線どうしの接続は、すべてジョイントボックス（VVF 用、丸）かアウトレットボックス（四角）の中で行う。1 つの接続点に接続材を 1 個使う。
    同じ電位の線は、1 つのボックスの中では 1 つの接続点にまとめる。
-5. 白をつなぐ端子：ランプレセプタクルの受金ねじ部、引掛シーリングの接地側、コンセントの W 側、自動点滅器（端子台）の 2、タイムスイッチの S2。
+5. 白をつなぐ端子：ランプレセプタクルの受金ねじ部、引掛シーリングの接地側、コンセントの W 側、自動点滅器の 2、タイムスイッチの S2、配線用遮断器・漏電遮断器の N。
 6. 同じスイッチボックスに入るスイッチ・コンセントの間の渡り線は黒（非接地側）。
 7. ケーブルの心線の色：2C は黒・白、3C は黒・白・赤（EM-EEF、VVR も同じ）。施工条件で決まらない線（スイッチへの帰り線、3C の黒と赤の使い分けなど）は、公式解答でも「色別は問わない」とされる。
 8. 接地線（E 端子、接地極）は緑。
@@ -44,14 +51,16 @@ const FORMAT = `# 複線図の JSON
 - joints：接続点。id は j1, j2…。box はボックスの id。purpose に役割（例：接地側、非接地側、イの帰り線）。リングスリーブなら sleeve と mark も入れる。
 - wires：電線 1 本ずつ（渡り線も 1 本ずつ）。from と to は「器具id.端子」（例：d3.W）か接続点の id（例：j2）。
   color は black / white / red / green / any（any＝色別を問わない）。size は 1.6 / 2.0 / 2.6。
-- cables：単線図のケーブル（区間ごと）。a と b はボックスの id、器具の id、または "g:グループ名"。spec は VVF1.6-2C、VVF1.6-3C、EM-EEF2.0-2C、VVR1.6-2C、IV1.6、E1.6 など。count は同じ区間の本数（「×2」なら 2）。
+- cables：単線図のケーブル（区間ごと）。a と b はボックスの id、器具の id、または "g:グループ名"。spec は VVF1.6-2C、VVF1.6-3C、EM-EEF2.0-2C、VVR1.6-2C、IV1.6×3(E19)（電線管に IV 線 3 本）、E1.6（接地線）など。count は同じ区間の本数（「×2」なら 2）。
 - regions：施工省略の破線の枠（任意）。x, y は左上。
 
 # 配置の目安（エディタで見やすくするため）
 - 単線図と同じ並びにする。器具どうし、器具とボックスは 120 以上離す。ボックスは半径 65 の円（四角は幅 110）として描かれる。接続点の位置はエディタが自動で並べる。
 - ランプ類・コンセント・パイロットランプは、rotation 0 で端子が下を向く。ボックスより下にあるときは rotation 180 にする。
 - スイッチは左右に端子がある。同じスイッチボックスのスイッチは、同じ x で y を 40 ずつずらして縦に並べる。
-- 電源と端子台は、rotation 0 で端子が右を向く（90 で下、180 で左、270 で上）。`;
+- 電源、自動点滅器、タイムスイッチ、リモコンリレー（主回路側）、端子台は、rotation 0 で端子が右を向く（90 で下、180 で左、270 で上）。
+- 試験で端子台で代用する器具（自動点滅器、タイムスイッチ、リモコンリレー、遮断器）も、実物の器具（autoBlink、timeSwitch、remoteRelay、breaker・elcb）で描く。端子の記号は端子台と同じ。
+- 単線図の B（配線用遮断器）・BE（漏電遮断器）は breaker・elcb で表し、poles を選ぶ（100V は 2P1E、単相 200V は 2P2E、三相 200V は 3P3E）。電源（source100 など）から遮断器の電源側（_in）へつなぎ、負荷側（_out）から回路へ配線する。試験で遮断器を端子台で代用するときも、この形で描く。遮断器は電源の右に置き、rotation 0 で電源側が左、負荷側が右になる。`;
 
 export function systemPrompt(): string {
   return `あなたは第二種電気工事士の技能試験の講師で、単線図から複線図を描くことと、複線図の添削が得意です。答えはすべて日本語で書きます。

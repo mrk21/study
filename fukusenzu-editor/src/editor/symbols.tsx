@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 import type { Device, Rotation, WireColor } from '../model/types.ts';
-import { deviceSize, terminalDefs } from '../model/devices.ts';
+import { breakerPoles, deviceSize, is250V, outletNote, terminalDefs } from '../model/devices.ts';
 
 const STROKE = '#222';
 const FONT = "'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', sans-serif";
@@ -63,6 +63,40 @@ function bodyFor(device: Device): ReactNode {
               {t.id}
             </T>
           ))}
+        </>
+      );
+    }
+    case 'breaker':
+    case 'elcb': {
+      // 遮断器：左が電源側、右が負荷側。極ごとに中でつながっている
+      const poles = breakerPoles(device);
+      const ys = terms.filter((t) => t.id.endsWith('_in')).map((t) => t.y);
+      return (
+        <>
+          <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
+          <T x={0} y={-h / 2 + 9} rot={rot} size={11} weight={700}>
+            {device.kind === 'breaker' ? 'B' : 'BE'}
+          </T>
+          {poles.map((p, i) => (
+            <g key={p}>
+              {line(-14, ys[i], 14, ys[i])}
+              <T x={-23} y={ys[i]} rot={rot} size={9} weight={700}>
+                {p}
+              </T>
+              <T x={23} y={ys[i]} rot={rot} size={9} weight={700}>
+                {p}
+              </T>
+            </g>
+          ))}
+          <T x={-22} y={h / 2 - 8} rot={rot} size={7} fill="#555">
+            電源
+          </T>
+          <T x={0} y={h / 2 - 8} rot={rot} size={7} fill="#555">
+            {device.poles ?? '2P1E'}
+          </T>
+          <T x={22} y={h / 2 - 8} rot={rot} size={7} fill="#555">
+            負荷
+          </T>
         </>
       );
     }
@@ -140,23 +174,33 @@ function bodyFor(device: Device): ReactNode {
         </>
       );
     }
-    case 'outlet':
-    case 'outletE':
-    case 'outlet250':
+    case 'outlet': {
+      const note = outletNote(device);
+      const hv = is250V(device);
       return (
         <>
           {circleLeads(16, terms.filter((t) => t.id !== 'E'))}
           {terms.some((t) => t.id === 'E') && line(16, 0, 24, 0, 'le')}
           <circle r={16} fill={fill} stroke={STROKE} strokeWidth={1.6} />
-          {line(-5, -7, -5, 7, 'b1')}
-          {line(5, -7, 5, 7, 'b2')}
-          {device.kind !== 'outlet' && (
-            <T x={0} y={-10} rot={rot} size={7} weight={700}>
-              {device.kind === 'outlet250' ? '250V' : 'E'}
+          {hv ? (
+            <>
+              {line(-9, 0, -3, 0, 'b1')}
+              {line(3, 0, 9, 0, 'b2')}
+            </>
+          ) : (
+            <>
+              {line(-5, -7, -5, 7, 'b1')}
+              {line(5, -7, 5, 7, 'b2')}
+            </>
+          )}
+          {note && (
+            <T x={0} y={-23} rot={rot} size={8} weight={700}>
+              {note}
             </T>
           )}
         </>
       );
+    }
     case 'outletExposed':
       return (
         <>
@@ -168,14 +212,128 @@ function bodyFor(device: Device): ReactNode {
         </>
       );
     case 'autoBlink':
-    case 'timeSwitch':
-    case 'remoteRelay':
-    case 'block': {
-      const title = { autoBlink: 'A', timeSwitch: 'TS', remoteRelay: 'RY', block: '端子台' }[device.kind];
+    case 'timeSwitch': {
+      // 実物の内部結線（R8 上期 No.13・No.3 の図 2）：1（S1）から CdS 回路（モーター）を通って 2（S2）、1（S1）と 3（L1）の間が接点
+      const thin = (x1: number, y1: number, x2: number, y2: number, key: string) => (
+        <line key={key} x1={x1} y1={y1} x2={x2} y2={y2} stroke={STROKE} strokeWidth={1.1} />
+      );
+      const auto = device.kind === 'autoBlink';
       return (
         <>
           <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
-          <T x={-10} y={0} rot={rot} size={device.kind === 'block' ? 8 : 11} weight={700}>
+          <T x={-22} y={-h / 2 + 8} rot={rot} size={9} weight={700}>
+            {auto ? 'A' : 'TS'}
+          </T>
+          {thin(-18, -20, 22, -20, 'l1')}
+          {thin(-18, -20, -18, 20, 'bus')}
+          {thin(-18, 0, -12, 0, 'e1')}
+          {thin(2, 0, 22, 0, 'e2')}
+          {auto ? (
+            <>
+              <rect x={-12} y={-5} width={14} height={10} fill="#fff" stroke={STROKE} strokeWidth={1.1} />
+              <T x={-5} y={-11} rot={rot} size={6}>
+                CdS
+              </T>
+            </>
+          ) : (
+            <>
+              <circle cx={-5} cy={0} r={7} fill="#fff" stroke={STROKE} strokeWidth={1.1} />
+              <T x={-5} y={0} rot={rot} size={8} weight={700}>
+                M
+              </T>
+            </>
+          )}
+          {thin(-18, 20, -6, 20, 'c1')}
+          {thin(-6, 20, 6, 12, 'blade')}
+          {thin(8, 20, 22, 20, 'c2')}
+          <line x1={-3} y1={6} x2={-1} y2={16} stroke={STROKE} strokeWidth={1} strokeDasharray="2 2" />
+          {terms.map((t) => (
+            <T key={t.id} x={t.x - 7} y={t.y - 6} rot={rot} size={7} weight={700}>
+              {t.id}
+            </T>
+          ))}
+        </>
+      );
+    }
+    case 'remoteRelay': {
+      // 実物のリモコンリレー（R8 上期 No.8 の図 2）：左が操作側（コイル）、右が主回路側（接点）
+      const thin = (x1: number, y1: number, x2: number, y2: number, key: string) => (
+        <line key={key} x1={x1} y1={y1} x2={x2} y2={y2} stroke={STROKE} strokeWidth={1.1} />
+      );
+      return (
+        <>
+          <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
+          <T x={0} y={-h / 2 + 7} rot={rot} size={8} weight={700}>
+            RY
+          </T>
+          <T x={-22} y={-h / 2 + 7} rot={rot} size={6} fill="#555">
+            操作
+          </T>
+          <T x={22} y={-h / 2 + 7} rot={rot} size={6} fill="#555">
+            主回路
+          </T>
+          {thin(-35, -10, -22, -10, 'k1')}
+          {thin(-35, 10, -22, 10, 'k2')}
+          {thin(-22, -10, -22, -6, 'k3')}
+          {thin(-22, 6, -22, 10, 'k4')}
+          <rect x={-26} y={-6} width={8} height={12} fill="#fff" stroke={STROKE} strokeWidth={1.1} />
+          {thin(35, -10, 18, -10, 'a1')}
+          {thin(18, -10, 18, -5, 'a2')}
+          {thin(35, 10, 18, 10, 'b1')}
+          {thin(18, 10, 18, 6, 'b2')}
+          {thin(18, 6, 11, -4, 'blade')}
+          <line x1={-18} y1={0} x2={13} y2={0} stroke={STROKE} strokeWidth={1} strokeDasharray="2 2" />
+        </>
+      );
+    }
+    case 'remoteSwitch':
+      // 単線図の記号（黒丸に R）を、変圧器側とリレー側の端子付きで描く
+      return (
+        <>
+          {line(-28, 0, -20, 0, 'l1')}
+          {line(20, 0, 28, 0, 'l2')}
+          <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={4} fill={fill} stroke={STROKE} strokeWidth={1.4} />
+          <circle cx={-6} cy={1} r={5} fill={STROKE} />
+          <T x={7} y={1} rot={rot} size={11} weight={700}>
+            R
+          </T>
+          <T x={-16} y={-h / 2 - 6} rot={rot} size={6} fill="#555">
+            変圧器
+          </T>
+          <T x={16} y={-h / 2 - 6} rot={rot} size={6} fill="#555">
+            リレー
+          </T>
+        </>
+      );
+    case 'remoteTrans':
+      // 単線図の記号（丸に T、傍記 R）を、一次側と二次側の端子付きで描く
+      return (
+        <>
+          {line(-30, -8, -12, -8, 'p1')}
+          {line(-30, 8, -12, 8, 'p2')}
+          {line(12, -8, 30, -8, 's1')}
+          {line(12, 8, 30, 8, 's2')}
+          <circle r={15} fill={fill} stroke={STROKE} strokeWidth={1.6} />
+          <T x={-2} y={-1} rot={rot} size={14} weight={700}>
+            T
+          </T>
+          <T x={7} y={7} rot={rot} size={8} weight={700}>
+            R
+          </T>
+          <T x={-22} y={-17} rot={rot} size={6} fill="#555">
+            一次
+          </T>
+          <T x={22} y={-17} rot={rot} size={6} fill="#555">
+            二次
+          </T>
+        </>
+      );
+    case 'block': {
+      const title = '端子台';
+      return (
+        <>
+          <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="#fafafa" stroke={STROKE} strokeWidth={1.4} />
+          <T x={-10} y={0} rot={rot} size={8} weight={700}>
             {title}
           </T>
           {terms.map((t) => (

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Doc } from '../src/model/types.ts';
 import { emptyDoc } from '../src/model/types.ts';
-import { addTerminal, removeTerminal, renameTerminal, terminalNameError } from '../src/editor/docOps.ts';
+import { addTerminal, removeTerminal, renameTerminal, setBreakerPoles, setOutletProps, terminalNameError } from '../src/editor/docOps.ts';
+import { migrateDevice } from '../src/model/devices.ts';
 
 function docWithBlock(): Doc {
   return {
@@ -51,4 +52,49 @@ test('端子名を持たない端子台（既定の 1、2、3）でも動く', (
   const base = docWithBlock();
   base.devices[0] = { ...base.devices[0], terminals: undefined };
   assert.deepEqual(terms(addTerminal(base, 'tb')), ['1', '2', '3', '4']);
+});
+
+test('遮断器の極を変えると、なくなる端子の電線だけ消える', () => {
+  const doc: Doc = {
+    ...emptyDoc(),
+    devices: [
+      { id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '3P3E' },
+      { id: 'm', kind: 'motor', label: '', x: 0, y: 0, rotation: 0 },
+    ],
+    wires: [
+      { id: 'r', a: { device: 'cb', terminal: 'R_out' }, b: { device: 'm', terminal: 'U' }, color: 'red', size: '2.0', points: [] },
+      { id: 's', a: { device: 'cb', terminal: 'S_out' }, b: { device: 'm', terminal: 'V' }, color: 'white', size: '2.0', points: [] },
+    ],
+  };
+  const next = setBreakerPoles(doc, 'cb', '2P1E');
+  assert.equal(next.devices[0].poles, '2P1E');
+  assert.deepEqual(next.wires.map((w) => w.id), []);
+  assert.deepEqual(setBreakerPoles(doc, 'cb', '3P3E').wires.length, 2);
+});
+
+test('コンセントを 125V から 250V にすると W・L の電線が X・Y に移り、接地をなしにすると E の電線が消える', () => {
+  const doc: Doc = {
+    ...emptyDoc(),
+    devices: [
+      { id: 'o', kind: 'outlet', label: '', x: 0, y: 0, rotation: 0, earth: 'E' },
+      { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+      { id: 'g', kind: 'ground', label: '', x: 0, y: 0, rotation: 0 },
+    ],
+    wires: [
+      { id: 'n', a: { device: 'src', terminal: 'N' }, b: { device: 'o', terminal: 'W' }, color: 'white', size: '1.6', points: [] },
+      { id: 'l', a: { device: 'src', terminal: 'L' }, b: { device: 'o', terminal: 'L' }, color: 'black', size: '1.6', points: [] },
+      { id: 'e', a: { device: 'g', terminal: 'E' }, b: { device: 'o', terminal: 'E' }, color: 'green', size: '1.6', points: [] },
+    ],
+  };
+  const hv = setOutletProps(doc, 'o', { rating: '20A250V' });
+  assert.deepEqual(hv.wires.map((w) => (w.b as { terminal: string }).terminal), ['X', 'Y', 'E']);
+  const back = setOutletProps(hv, 'o', { rating: '15A125V', earth: 'none' });
+  assert.deepEqual(back.wires.map((w) => (w.b as { terminal: string }).terminal), ['W', 'L']);
+});
+
+test('前の版の 2 口・接地極付・20A250V のコンセントは、埋込コンセントのプロパティに直して読む', () => {
+  const base = { id: 'o', label: '', x: 0, y: 0, rotation: 0 as const };
+  assert.deepEqual(migrateDevice({ ...base, kind: 'outlet2' as never }), { ...base, kind: 'outlet', ports: 2 });
+  assert.deepEqual(migrateDevice({ ...base, kind: 'outletE' as never }), { ...base, kind: 'outlet', earth: 'E' });
+  assert.deepEqual(migrateDevice({ ...base, kind: 'outlet250' as never }), { ...base, kind: 'outlet', rating: '20A250V', earth: 'E' });
 });

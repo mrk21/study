@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Device, Doc, JoinMethod, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import type { BreakerPoles, Device, Doc, JoinMethod, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
-import { DEVICE_DEFS, terminalDefs } from '../model/devices.ts';
+import { DEVICE_DEFS, isBreakerKind, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
 import { endpointName } from '../model/check.ts';
 import type { Selection } from '../editor/editorTypes.ts';
@@ -11,6 +11,8 @@ import {
   recommendFor,
   removeTerminal,
   renameTerminal,
+  setBreakerPoles,
+  setOutletProps,
   terminalNameError,
   updateItem,
   wiresAtJoint,
@@ -57,7 +59,7 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
           記号（イ、ロ…）
           <input value={d.label} onChange={(e) => set({ label: e.target.value })} placeholder="例：イ" />
         </label>
-        {(def.category === 'スイッチ' || def.category === 'コンセント') && (
+        {(def.category === 'スイッチ' || def.category === 'コンセント' || d.kind === 'remoteSwitch') && (
           <label>
             スイッチボックス（同じ取付枠なら同じ名前）
             <input list="groups" value={d.group ?? ''} onChange={(e) => set({ group: e.target.value || undefined })} placeholder="例：S1" />
@@ -80,6 +82,48 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
           </label>
         )}
         {d.kind === 'block' && <BlockTerminals doc={doc} device={d} onCommit={onCommit} />}
+        {d.kind === 'outlet' && (
+          <>
+            <label>
+              定格（250V にすると端子が W・L から X・Y に変わる）
+              <select value={d.rating ?? '15A125V'} onChange={(e) => onCommit(setOutletProps(doc, d.id, { rating: e.target.value as OutletRating }))}>
+                <option value="15A125V">15A 125V（傍記なし）</option>
+                <option value="20A125V">20A 125V（20A）</option>
+                <option value="15A250V">15A 250V（250V）</option>
+                <option value="20A250V">20A 250V（20A 250V）</option>
+              </select>
+            </label>
+            <div className="row">
+              <label>
+                接地
+                <select value={d.earth ?? 'none'} onChange={(e) => onCommit(setOutletProps(doc, d.id, { earth: e.target.value as OutletEarth }))}>
+                  <option value="none">なし</option>
+                  <option value="E">接地極付（E）</option>
+                  <option value="ET">接地端子付（ET）</option>
+                  <option value="EET">接地極付接地端子付（EET）</option>
+                </select>
+              </label>
+              <label>
+                口数
+                <select value={d.ports ?? 1} onChange={(e) => onCommit(setOutletProps(doc, d.id, { ports: Number(e.target.value) }))}>
+                  <option value={1}>1</option>
+                  <option value={2}>2</option>
+                  <option value={3}>3</option>
+                </select>
+              </label>
+            </div>
+          </>
+        )}
+        {isBreakerKind(d.kind) && (
+          <label>
+            極と素子（なくなる端子の電線は消える）
+            <select value={d.poles ?? '2P1E'} onChange={(e) => onCommit(setBreakerPoles(doc, d.id, e.target.value as BreakerPoles))}>
+              <option value="2P1E">2P1E（単相 100V：N・L）</option>
+              <option value="2P2E">2P2E（単相 200V：L1・L2）</option>
+              <option value="3P3E">3P3E（三相 200V：R・S・T）</option>
+            </select>
+          </label>
+        )}
         <label>
           向き
           <select value={d.rotation} onChange={(e) => set({ rotation: Number(e.target.value) as Rotation })}>

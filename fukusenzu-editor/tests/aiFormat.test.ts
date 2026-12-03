@@ -29,3 +29,15 @@ test('おかしな電線は読み飛ばして warnings に入れる', () => {
   assert.equal(warnings.length, 2);
   assert.equal(doc.wires.length, 17);
 });
+
+test('遮断器の極（poles）と、_in・_out の端子が AI 用の JSON を通っても残る', () => {
+  const doc = sampleNo1();
+  doc.devices.push({ id: 'be', kind: 'elcb', label: '', x: 0, y: 0, rotation: 0, poles: '3P3E' });
+  doc.devices.push({ id: 'm', kind: 'motor', label: '', x: 0, y: 0, rotation: 0 });
+  doc.wires.push({ id: 'wm', a: { device: 'be', terminal: 'R_out' }, b: { device: 'm', terminal: 'U' }, color: 'red', size: '2.0', points: [] });
+  const { ai } = toAiDoc(doc);
+  const { doc: back, warnings } = fromAiDoc(ai);
+  assert.deepEqual(warnings, []);
+  assert.equal(back.devices.find((d) => d.kind === 'elcb')?.poles, '3P3E');
+  assert.ok(back.wires.some((w) => 'terminal' in w.a && w.a.terminal === 'R_out'));
+});

@@ -7,7 +7,7 @@
 import type { Device, Doc, Endpoint, Joint, Wire, WireColor, WireSize } from './types.ts';
 import { COLOR_NAMES, epKey, isJointEp } from './types.ts';
 import type { SimSpec, SwitchState } from './devices.ts';
-import { DEVICE_DEFS, hasTerminal, terminalDefs } from './devices.ts';
+import { DEVICE_DEFS, hasTerminal, simSpec, terminalDefs, throughPairs } from './devices.ts';
 import { describeSizes, recommendSleeve } from './sleeve.ts';
 
 export type IssueLevel = 'error' | 'warning' | 'info';
@@ -134,13 +134,17 @@ export function placeName(doc: Doc, place: string): string {
 }
 
 export function parseCableSpec(spec: string): { cores: number; size?: WireSize; colors: WireColor[] } {
-  const s = spec.replace(/\s/g, '').toUpperCase();
+  const s = spec.replace(/\s/g, '').toUpperCase().replace(/[X＊*]/g, '×');
   const sizeMatch = s.match(/(1\.6|2\.0|2\.6)/);
   const size = sizeMatch ? (sizeMatch[1] as WireSize) : undefined;
+  // 電線管に通す絶縁電線：IV1.6×3（E19）は 1.6mm の IV 線 3 本（R8 上期 No.11、No.12）。色は材料で決まるので問わない
+  const insulated = s.match(/^IV(?:1\.6|2\.0|2\.6)?(?:×(\d))?/);
+  if (insulated) return { cores: insulated[1] ? Number(insulated[1]) : 1, size, colors: [] };
   const coreMatch = s.match(/(\d)C/);
   const cores = coreMatch ? Number(coreMatch[1]) : 1;
   let colors: WireColor[];
-  if (/^E\d/.test(s)) colors = ['green'];
+  // 「E1.6」は接地線（緑）。「E19」はねじなし電線管なので、太さが続くときだけ接地線とみなす
+  if (/^E(1\.6|2\.0|2\.6)/.test(s)) colors = ['green'];
   else if (cores === 2) colors = ['black', 'white'];
   else if (cores === 3) colors = ['black', 'white', 'red'];
   else if (cores === 4) colors = ['black', 'white', 'red', 'green'];
@@ -187,18 +191,19 @@ export function checkDoc(doc: Doc): CheckReport {
     }
     ctx.staticUf.union(epKey(w.a), epKey(w.b));
   }
+  for (const d of doc.devices) for (const [p, q] of throughPairs(d)) ctx.staticUf.union(tkey(d.id, p), tkey(d.id, q));
 
   for (const d of doc.devices) {
-    const sim = DEVICE_DEFS[d.kind].sim;
+    const sim = simSpec(d);
     if (sim.type !== 'source') continue;
     for (const [t, v] of Object.entries(sim.potentials)) {
       const root = ctx.staticUf.find(tkey(d.id, t));
       if (v === 0) ctx.groundedRoots.add(root);
-      if (d.kind === 'source100' && t === 'L') ctx.lineRoots.add(root);
+      if (sim.line100 === t) ctx.lineRoots.add(root);
     }
   }
 
-  if (!doc.devices.some((d) => DEVICE_DEFS[d.kind].sim.type === 'source')) {
+  if (!doc.devices.some((d) => simSpec(d).type === 'source')) {
     add(ctx, 'warning', 'no-source', '電源がありません。回路のシミュレーションには電源が必要です。', []);
   }
 
@@ -282,7 +287,7 @@ function checkColors(ctx: Ctx, wires: Wire[]): void {
 
 function checkPolarity(ctx: Ctx): void {
   for (const d of ctx.doc.devices) {
-    const sim = DEVICE_DEFS[d.kind].sim;
+    const sim = simSpec(d);
     for (const t of terminalDefs(d)) {
       const k = tkey(d.id, t.id);
       const wires = ctx.wiresAt.get(k) ?? [];
@@ -371,10 +376,10 @@ function checkJoints(ctx: Ctx): void {
 
 function checkTerminalsConnected(ctx: Ctx): void {
   for (const d of ctx.doc.devices) {
-    const sim = DEVICE_DEFS[d.kind].sim;
+    const sim = simSpec(d);
     if (sim.type === 'none' || sim.type === 'source') continue;
     const missing = terminalDefs(d)
-      .filter((t) => t.pol !== 'E')
+      .filter((t) => t.pol !== 'E' && !t.optional)
       .filter((t) => (ctx.wiresAt.get(tkey(d.id, t.id)) ?? []).length === 0)
       .map((t) => t.id);
     if (missing.length > 0) {
@@ -516,11 +521,11 @@ function solveVoltages(uf: UnionFind, fixed: Map<string, number>, elements: Elem
 
 function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
   const doc = ctx.doc;
-  const switches = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'switch');
-  const sources = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'source');
+  const switches = doc.devices.filter((d) => simSpec(d).type === 'switch');
+  const sources = doc.devices.filter((d) => simSpec(d).type === 'source');
   const columns: SimColumn[] = [];
   for (const d of doc.devices) {
-    const sim = DEVICE_DEFS[d.kind].sim;
+    const sim = simSpec(d);
     const name = deviceName(d);
     if (sim.type === 'lamp') columns.push({ key: d.id, label: name, kind: 'lamp' });
     else if (sim.type === 'pilot') columns.push({ key: d.id, label: name, kind: 'pilot' });
@@ -533,7 +538,7 @@ function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
   const switchInfo = switches.map((d) => ({ id: d.id, label: deviceName(d) }));
   if (sources.length === 0) return { switches: switchInfo, columns, rows: [], truncated: false };
 
-  const stateLists: SwitchState[][] = switches.map((d) => (DEVICE_DEFS[d.kind].sim as Extract<SimSpec, { type: 'switch' }>).states);
+  const stateLists: SwitchState[][] = switches.map((d) => (simSpec(d) as Extract<SimSpec, { type: 'switch' }>).states);
   let total = 1;
   for (const s of stateLists) total *= s.length;
   const truncated = total > MAX_COMBOS;
@@ -541,6 +546,7 @@ function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
 
   const base = new UnionFind();
   for (const w of wires) base.union(epKey(w.a), epKey(w.b));
+  for (const d of doc.devices) for (const [p, q] of throughPairs(d)) base.union(tkey(d.id, p), tkey(d.id, q));
 
   const rows: SimRow[] = [];
   for (let combo = 0; combo < count; combo++) {
@@ -557,7 +563,7 @@ function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
     const fixed = new Map<string, number>();
     let short = false;
     for (const d of sources) {
-      const sim = DEVICE_DEFS[d.kind].sim as Extract<SimSpec, { type: 'source' }>;
+      const sim = simSpec(d) as Extract<SimSpec, { type: 'source' }>;
       for (const [t, v] of Object.entries(sim.potentials)) {
         const r = uf.find(tkey(d.id, t));
         const prev = fixed.get(r);
@@ -572,7 +578,7 @@ function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
     }
     const elements: Element[] = [];
     for (const d of doc.devices) {
-      const sim = DEVICE_DEFS[d.kind].sim;
+      const sim = simSpec(d);
       if (sim.type === 'lamp') elements.push({ a: tkey(d.id, sim.a), b: tkey(d.id, sim.b), g: LAMP_G });
       else if (sim.type === 'pilot') elements.push({ a: tkey(d.id, sim.a), b: tkey(d.id, sim.b), g: HIGH_G });
       else if (sim.type === 'switch' && sim.indicator) {
@@ -587,7 +593,7 @@ function simulate(ctx: Ctx, wires: Wire[]): Omit<CheckReport, 'issues'> {
     };
     const values: Record<string, boolean> = {};
     for (const d of doc.devices) {
-      const sim = DEVICE_DEFS[d.kind].sim;
+      const sim = simSpec(d);
       if (sim.type === 'lamp' || sim.type === 'pilot' || sim.type === 'outlet') {
         values[d.id] = across(tkey(d.id, sim.a), tkey(d.id, sim.b));
       } else if (sim.type === 'switch') {
@@ -634,7 +640,7 @@ function judge(ctx: Ctx, switches: Device[], stateLists: SwitchState[][], rows: 
     return idx;
   };
 
-  const lamps = doc.devices.filter((d) => DEVICE_DEFS[d.kind].sim.type === 'lamp');
+  const lamps = doc.devices.filter((d) => simSpec(d).type === 'lamp');
   const lampLitAt = (label: string, r: SimRow): boolean | undefined => {
     const ls = lamps.filter((l) => normLabel(l.label) === label);
     if (ls.length === 0 || r.short) return undefined;
@@ -653,7 +659,9 @@ function judge(ctx: Ctx, switches: Device[], stateLists: SwitchState[][], rows: 
     }
     if (controllers.size === 0) {
       if (litRows.length === valid.length) {
-        add(ctx, 'warning', 'no-controller', `${deviceName(lamp)}は常に点灯しています。同じ記号のスイッチがありません。`, [lamp.id]);
+        // 記号のないランプ類（電源表示灯など）は、いつも点灯するのが正しいことがある（R8 上期 No.4）
+        if (label) add(ctx, 'warning', 'no-controller', `${deviceName(lamp)}は常に点灯しています。同じ記号のスイッチがありません。`, [lamp.id]);
+        else add(ctx, 'info', 'always-lit', `${deviceName(lamp)}は、記号がなくスイッチと対応しないので、いつも点灯します（電源表示灯など）。`, [lamp.id]);
       }
     }
     const reported = new Set<string>();
@@ -690,7 +698,7 @@ function judge(ctx: Ctx, switches: Device[], stateLists: SwitchState[][], rows: 
   const valid = rows.filter((r) => !r.short);
   if (valid.length === 0) return;
   for (const d of doc.devices) {
-    const sim = DEVICE_DEFS[d.kind].sim;
+    const sim = simSpec(d);
     if (sim.type === 'outlet') {
       if (valid.some((r) => !r.values[d.id])) {
         add(ctx, 'error', 'outlet-dead', `${deviceName(d)}に電圧がかからない状態があります。コンセントはスイッチを通さずに電源につなぎます。`, [d.id]);

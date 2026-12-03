@@ -1,4 +1,5 @@
 import { CATEGORIES, DEVICE_DEFS } from '../model/devices.ts';
+import type { Device } from '../model/types.ts';
 import type { PlaceItem, Tool } from '../editor/editorTypes.ts';
 
 interface Props {
@@ -10,10 +11,21 @@ const same = (tool: Tool, item: PlaceItem) => {
   if (tool.mode !== 'place') return false;
   const t = tool.item;
   if (t.kind !== item.kind) return false;
-  if (t.kind === 'device' && item.kind === 'device') return t.device === item.device;
+  if (t.kind === 'device' && item.kind === 'device') return t.device === item.device && JSON.stringify(t.preset ?? {}) === JSON.stringify(item.preset ?? {});
   if (t.kind === 'box' && item.kind === 'box') return t.box === item.box;
   return true;
 };
+
+/** 埋込コンセントのよく使う組み合わせ（ほかはプロパティで選ぶ） */
+const OUTLET_PRESETS: { name: string; preset: Partial<Device> }[] = [
+  { name: '埋込コンセント', preset: {} },
+  { name: '埋込コンセント（2 口）', preset: { ports: 2 } },
+  { name: '接地極付コンセント（E）', preset: { earth: 'E' } },
+  { name: '接地極付接地端子付（EET）', preset: { earth: 'EET' } },
+  { name: 'コンセント 20A125V（20A）', preset: { rating: '20A125V' } },
+  { name: 'コンセント 15A250V（250V E）', preset: { rating: '15A250V', earth: 'E' } },
+  { name: 'コンセント 20A250V（20A 250V E）', preset: { rating: '20A250V', earth: 'E' } },
+];
 
 export function Palette({ tool, onPick }: Props) {
   const boxItems: { item: PlaceItem; name: string }[] = [
@@ -34,7 +46,17 @@ export function Palette({ tool, onPick }: Props) {
           <h4>{cat}</h4>
           {Object.values(DEVICE_DEFS)
             .filter((d) => d.category === cat)
-            .map((d) => {
+            .flatMap((d) => {
+              if (d.kind === 'outlet') {
+                return OUTLET_PRESETS.map(({ name, preset }) => {
+                  const item: PlaceItem = { kind: 'device', device: 'outlet', preset };
+                  return (
+                    <button key={name} type="button" title={`${d.desc}（定格・接地・口数は、置いたあとプロパティで変えられる）`} className={same(tool, item) ? 'active' : ''} onClick={() => onPick(item)}>
+                      {name}
+                    </button>
+                  );
+                });
+              }
               const item: PlaceItem = { kind: 'device', device: d.kind };
               return (
                 <button key={d.kind} type="button" title={d.desc} className={same(tool, item) ? 'active' : ''} onClick={() => onPick(item)}>

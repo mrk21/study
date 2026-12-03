@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkDoc } from '../src/model/check.ts';
+import { checkDoc, parseCableSpec } from '../src/model/check.ts';
 import { sampleNo1 } from '../src/model/sample.ts';
 import { recommendSleeve } from '../src/model/sleeve.ts';
 import type { Doc, Wire } from '../src/model/types.ts';
@@ -159,4 +159,158 @@ test('リングスリーブの選び方（ノートの表）', () => {
   assert.deepEqual(recommendSleeve(['2.0', '2.0', '2.0', '2.0']), { sleeve: '中', mark: '中' });
   assert.deepEqual(recommendSleeve(Array(7).fill('1.6')), { sleeve: '大', mark: '大' });
   assert.deepEqual(recommendSleeve(['2.0', ...Array(6).fill('1.6')]), { sleeve: '大', mark: '大' });
+});
+
+// 遮断器（R8 上期 No.4 の形を本物の遮断器で描く）：電源 → B（2P1E）→ 片切スイッチとランプレセプタクル、
+// 三相電源 → BE（3P3E）→ S–T に電源表示灯
+function breakerDoc(): Doc {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'cb', kind: 'breaker', label: '', x: 0, y: 0, rotation: 0, poles: '2P1E' },
+    { id: 'src3', kind: 'source3p', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'be', kind: 'elcb', label: '', x: 0, y: 0, rotation: 0, poles: '3P3E' },
+    { id: 'r', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 's', kind: 'switch', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'pl', kind: 'receptacle', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'm', kind: 'motor', label: '', x: 0, y: 0, rotation: 0 },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w('n', { device: 'cb', terminal: 'N_out' }, { device: 'r', terminal: 'W' }, 'white'),
+    w('l', { device: 'cb', terminal: 'L_out' }, { device: 's', terminal: 'a' }, 'black'),
+    w('ret', { device: 's', terminal: 'b' }, { device: 'r', terminal: 'L' }, 'red'),
+    w('ps', { device: 'be', terminal: 'S_out' }, { device: 'pl', terminal: 'W' }, 'white'),
+    w('pt', { device: 'be', terminal: 'T_out' }, { device: 'pl', terminal: 'L' }, 'black'),
+    w('mu', { device: 'be', terminal: 'R_out' }, { device: 'm', terminal: 'U' }, 'red'),
+    w('mv', { device: 'be', terminal: 'S_out' }, { device: 'm', terminal: 'V' }, 'white'),
+    w('mw', { device: 'be', terminal: 'T_out' }, { device: 'm', terminal: 'W' }, 'black'),
+    // 電源側（試験では施工省略の部分）
+    w('in-n', { device: 'src', terminal: 'N' }, { device: 'cb', terminal: 'N_in' }, 'white'),
+    w('in-l', { device: 'src', terminal: 'L' }, { device: 'cb', terminal: 'L_in' }, 'black'),
+    w('in-r', { device: 'src3', terminal: 'R' }, { device: 'be', terminal: 'R_in' }, 'red'),
+    w('in-s', { device: 'src3', terminal: 'S' }, { device: 'be', terminal: 'S_in' }, 'white'),
+    w('in-t', { device: 'src3', terminal: 'T' }, { device: 'be', terminal: 'T_in' }, 'black'),
+  ];
+  return doc;
+}
+
+test('遮断器（B・BE）を通して点灯を計算し、エラーなし', () => {
+  const report = checkDoc(breakerDoc());
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  const on = report.rows.find((r) => r.states.join(',') === '入');
+  const off = report.rows.find((r) => r.states.join(',') === '切');
+  assert.equal(on?.values.r, true);
+  assert.equal(off?.values.r, false);
+  assert.equal(off?.values.pl, true); // 電源表示灯は S–T 間でいつも点灯
+});
+
+test('遮断器の負荷側の N に白以外、L に黒以外をつなぐと見つかる', () => {
+  const doc = breakerDoc();
+  doc.wires[0].color = 'black';
+  assert.ok(codes(doc).includes('color-grounded'), codes(doc).join(','));
+  const doc2 = breakerDoc();
+  doc2.wires[1].color = 'red';
+  const warns = checkDoc(doc2).issues.map((i) => i.code);
+  assert.ok(warns.includes('color-line'), warns.join(','));
+});
+
+test('遮断器の電源側がつながっていないと、ランプは点かない', () => {
+  const doc = breakerDoc();
+  doc.wires = doc.wires.filter((w) => !w.id.startsWith('in-'));
+  const report = checkDoc(doc);
+  assert.ok(report.issues.some((i) => i.code === 'terminal-open'));
+  assert.ok(report.rows.every((r) => r.values.r !== true));
+});
+
+test('電線管の IV 線（IV1.6×3(E19)）を 3 本と読み、E19 を接地線と取り違えない', () => {
+  assert.deepEqual(parseCableSpec('IV1.6×3(E19)'), { cores: 3, size: '1.6', colors: [] });
+  assert.deepEqual(parseCableSpec('IV 1.6x3 (PF16)'), { cores: 3, size: '1.6', colors: [] });
+  assert.deepEqual(parseCableSpec('E1.6'), { cores: 1, size: '1.6', colors: ['green'] });
+  assert.deepEqual(parseCableSpec('VVF1.6-3C'), { cores: 3, size: '1.6', colors: ['black', 'white', 'red'] });
+});
+
+test('リモコンリレー（実物）：操作側はつながなくてよく、主回路側の接点で同じ記号のランプ類が点滅する', () => {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'ry', kind: 'remoteRelay', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'r', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'o', kind: 'outlet', label: '', x: 0, y: 0, rotation: 0, ports: 2 },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w('l', { device: 'src', terminal: 'L' }, { device: 'ry', terminal: 'a' }, 'black'),
+    w('ret', { device: 'ry', terminal: 'b' }, { device: 'r', terminal: 'L' }, 'red'),
+    w('n', { device: 'src', terminal: 'N' }, { device: 'r', terminal: 'W' }, 'white'),
+    w('ol', { device: 'src', terminal: 'L' }, { device: 'o', terminal: 'L' }, 'black'),
+    w('on', { device: 'src', terminal: 'N' }, { device: 'o', terminal: 'W' }, 'white'),
+  ];
+  const report = checkDoc(doc);
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  assert.equal(report.rows.find((r) => r.states.join(',') === '入')?.values.r, true);
+  assert.equal(report.rows.find((r) => r.states.join(',') === '切')?.values.r, false);
+  assert.ok(report.rows.every((r) => r.values.o === true)); // 2 口コンセントはいつも電圧がかかる
+});
+
+test('コンセントの定格：15A250V（接地極付）は 200V の電源で通電し、20A125V は W に白が要る', () => {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'src2', kind: 'source200', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'g', kind: 'ground', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'o250', kind: 'outlet', label: '', x: 0, y: 0, rotation: 0, rating: '15A250V', earth: 'E' },
+    { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'o20', kind: 'outlet', label: '', x: 0, y: 0, rotation: 0, rating: '20A125V' },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '2.0', points: [] });
+  doc.wires = [
+    w('x', { device: 'src2', terminal: 'L1' }, { device: 'o250', terminal: 'X' }, 'any'),
+    w('y', { device: 'src2', terminal: 'L2' }, { device: 'o250', terminal: 'Y' }, 'any'),
+    w('e', { device: 'g', terminal: 'E' }, { device: 'o250', terminal: 'E' }, 'green'),
+    w('l', { device: 'src', terminal: 'L' }, { device: 'o20', terminal: 'L' }, 'black'),
+    w('n', { device: 'src', terminal: 'N' }, { device: 'o20', terminal: 'W' }, 'white'),
+  ];
+  const report = checkDoc(doc);
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  assert.ok(report.rows.every((r) => r.values.o250 === true && r.values.o20 === true));
+  doc.wires[4].color = 'black';
+  assert.ok(codes(doc).includes('polarity-color'), codes(doc).join(','));
+});
+
+test('リモコン変圧器とリモコンスイッチ：変圧器の二次側 → リモコンスイッチ → リレーの操作側 → 変圧器とつないでもエラーにならず、点灯はリレーで決まる', () => {
+  const doc = emptyDoc();
+  doc.devices = [
+    { id: 'src', kind: 'source100', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'tr', kind: 'remoteTrans', label: '', x: 0, y: 0, rotation: 0 },
+    { id: 'rs', kind: 'remoteSwitch', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'ry', kind: 'remoteRelay', label: 'イ', x: 0, y: 0, rotation: 0 },
+    { id: 'r', kind: 'receptacle', label: 'イ', x: 0, y: 0, rotation: 0 },
+  ];
+  const w = (id: string, a: Wire['a'], b: Wire['b'], color: Wire['color']): Wire => ({ id, a, b, color, size: '1.6', points: [] });
+  doc.wires = [
+    w('p1', { device: 'src', terminal: 'L' }, { device: 'tr', terminal: 'P1' }, 'black'),
+    w('p2', { device: 'src', terminal: 'N' }, { device: 'tr', terminal: 'P2' }, 'white'),
+    w('s1', { device: 'tr', terminal: 'S1' }, { device: 'rs', terminal: 'TR' }, 'any'),
+    w('sw', { device: 'rs', terminal: 'RY' }, { device: 'ry', terminal: 'c1' }, 'any'),
+    w('s2', { device: 'tr', terminal: 'S2' }, { device: 'ry', terminal: 'c2' }, 'any'),
+    w('l', { device: 'src', terminal: 'L' }, { device: 'ry', terminal: 'a' }, 'black'),
+    w('ret', { device: 'ry', terminal: 'b' }, { device: 'r', terminal: 'L' }, 'red'),
+    w('n', { device: 'src', terminal: 'N' }, { device: 'r', terminal: 'W' }, 'white'),
+  ];
+  const report = checkDoc(doc);
+  assert.deepEqual(
+    report.issues.filter((i) => i.level !== 'info').map((i) => i.message),
+    [],
+  );
+  assert.deepEqual(report.switches.map((x) => x.id), ['ry']); // リモコンスイッチは点灯の表の列にならない
+  assert.equal(report.rows.find((r) => r.states.join(',') === '入')?.values.r, true);
 });

@@ -3,6 +3,7 @@
 
 import type {
   Box,
+  BreakerPoles,
   Cable,
   Device,
   DeviceKind,
@@ -10,6 +11,8 @@ import type {
   Endpoint,
   JoinMethod,
   Joint,
+  OutletEarth,
+  OutletRating,
   PilotMode,
   Region,
   Rotation,
@@ -19,8 +22,8 @@ import type {
   WireColor,
   WireSize,
 } from './types.ts';
-import { DEVICE_KINDS, WIRE_COLORS, WIRE_SIZES, emptyDoc, isJointEp } from './types.ts';
-import { hasTerminal } from './devices.ts';
+import { BREAKER_POLES, DEVICE_KINDS, OUTLET_EARTHS, OUTLET_RATINGS, WIRE_COLORS, WIRE_SIZES, emptyDoc, isJointEp } from './types.ts';
+import { hasTerminal, isBreakerKind } from './devices.ts';
 import { recommendSleeve } from './sleeve.ts';
 
 export interface AiDevice {
@@ -33,6 +36,10 @@ export interface AiDevice {
   group?: string;
   plMode?: PilotMode;
   terminals?: string[];
+  poles?: BreakerPoles;
+  rating?: OutletRating;
+  earth?: OutletEarth;
+  ports?: number;
 }
 
 export interface AiBox {
@@ -108,6 +115,10 @@ export const AI_DOC_SCHEMA = {
           group: str,
           plMode: { type: 'string', enum: ['always', 'same', 'opposite'] },
           terminals: { type: 'array', items: str },
+          poles: { type: 'string', enum: [...BREAKER_POLES] },
+          rating: { type: 'string', enum: [...OUTLET_RATINGS] },
+          earth: { type: 'string', enum: [...OUTLET_EARTHS] },
+          ports: { type: 'integer', enum: [1, 2, 3] },
         },
         required: ['id', 'kind', 'label', 'x', 'y'],
       },
@@ -246,6 +257,10 @@ export function toAiDoc(doc: Doc): { ai: AiDoc; ids: IdMap } {
       ...(d.group ? { group: d.group } : {}),
       ...(d.plMode ? { plMode: d.plMode } : {}),
       ...(d.kind === 'block' && d.terminals ? { terminals: d.terminals } : {}),
+      ...(isBreakerKind(d.kind) ? { poles: d.poles ?? '2P1E' } : {}),
+      ...(d.kind === 'outlet' && d.rating && d.rating !== '15A125V' ? { rating: d.rating } : {}),
+      ...(d.kind === 'outlet' && d.earth && d.earth !== 'none' ? { earth: d.earth } : {}),
+      ...(d.kind === 'outlet' && (d.ports ?? 1) > 1 ? { ports: d.ports } : {}),
     })),
     boxes: doc.boxes.map((b) => ({
       id: toShort.get(b.id) as string,
@@ -324,6 +339,12 @@ export function fromAiDoc(ai: AiDoc, base?: Partial<Doc>): { doc: Doc; warnings:
     if (d.group) dev.group = d.group;
     if (d.kind === 'pilot' && d.plMode) dev.plMode = d.plMode;
     if (d.kind === 'block') dev.terminals = d.terminals && d.terminals.length > 0 ? d.terminals : ['1', '2', '3'];
+    if (isBreakerKind(d.kind)) dev.poles = BREAKER_POLES.includes(d.poles as BreakerPoles) ? d.poles : '2P1E';
+    if (d.kind === 'outlet') {
+      if (OUTLET_RATINGS.includes(d.rating as OutletRating) && d.rating !== '15A125V') dev.rating = d.rating;
+      if (OUTLET_EARTHS.includes(d.earth as OutletEarth) && d.earth !== 'none') dev.earth = d.earth;
+      if (d.ports === 2 || d.ports === 3) dev.ports = d.ports;
+    }
     doc.devices.push(dev);
   }
   const boxIds = new Set<string>();

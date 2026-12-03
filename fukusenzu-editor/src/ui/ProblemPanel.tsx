@@ -107,7 +107,7 @@ export function ProblemPanel({ doc, onCommit, onReplace }: Props) {
         </tbody>
       </table>
       <datalist id="cable-specs">
-        {['VVF1.6-2C', 'VVF1.6-3C', 'VVF2.0-2C', 'VVF2.0-3C', 'EM-EEF2.0-2C', 'EM-EEF1.6-2C', 'VVR1.6-2C', 'VVR2.0-2C', 'IV1.6', 'E1.6'].map((s) => (
+        {['VVF1.6-2C', 'VVF1.6-3C', 'VVF2.0-2C', 'VVF2.0-3C', 'EM-EEF2.0-2C', 'EM-EEF1.6-2C', 'VVR1.6-2C', 'VVR2.0-2C', 'IV1.6×3(E19)', 'IV1.6×3(PF16)', 'IV1.6', 'E1.6'].map((s) => (
           <option key={s} value={s} />
         ))}
       </datalist>

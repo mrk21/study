@@ -4,6 +4,8 @@ export const DEVICE_KINDS = [
   'source100',
   'source200',
   'source3p',
+  'breaker',
+  'elcb',
   'receptacle',
   'ceilingSq',
   'ceilingRd',
@@ -15,18 +17,28 @@ export const DEVICE_KINDS = [
   'switch3',
   'switch4',
   'outlet',
-  'outletE',
-  'outlet250',
   'outletExposed',
   'autoBlink',
   'timeSwitch',
   'remoteRelay',
+  'remoteTrans',
+  'remoteSwitch',
   'block',
   'motor',
   'ground',
 ] as const;
 
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
+
+export const BREAKER_POLES = ['2P1E', '2P2E', '3P3E'] as const;
+
+/** コンセントの定格。傍記がなければ 15A125V（../電気回路.md「コンセントの種類と形」） */
+export const OUTLET_RATINGS = ['15A125V', '20A125V', '15A250V', '20A250V'] as const;
+export type OutletRating = (typeof OUTLET_RATINGS)[number];
+/** 接地極（E）、接地端子（ET）、接地極付接地端子付（EET） */
+export const OUTLET_EARTHS = ['none', 'E', 'ET', 'EET'] as const;
+export type OutletEarth = (typeof OUTLET_EARTHS)[number];
+export type BreakerPoles = (typeof BREAKER_POLES)[number];
 
 export const WIRE_COLORS = ['black', 'white', 'red', 'green', 'any'] as const;
 export type WireColor = (typeof WIRE_COLORS)[number];
@@ -62,6 +74,12 @@ export interface Device {
   plMode?: PilotMode;
   /** 汎用の端子台だけ：端子の名前 */
   terminals?: string[];
+  /** 遮断器だけ：極と素子の数（2P1E＝100V、2P2E＝単相 200V、3P3E＝三相 200V） */
+  poles?: BreakerPoles;
+  /** 埋込コンセントだけ：定格（既定 15A125V）、接地（既定 none）、口数（既定 1） */
+  rating?: OutletRating;
+  earth?: OutletEarth;
+  ports?: number;
   note?: string;
 }
 

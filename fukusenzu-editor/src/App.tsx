@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Doc, WireColor, WireSize } from './model/types.ts';
 import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, emptyDoc } from './model/types.ts';
 import { checkDoc } from './model/check.ts';
+import { DEVICE_DEFS, migrateDevice } from './model/devices.ts';
 import type { AiReview } from './model/aiFormat.ts';
 import { sampleNo1 } from './model/sample.ts';
 import type { Selection, Tool } from './editor/editorTypes.ts';
@@ -26,9 +27,15 @@ function normalizeDoc(raw: unknown): Doc | null {
   const d = raw as Partial<Doc>;
   if (!Array.isArray(d.devices) || !Array.isArray(d.wires)) return null;
   const base = emptyDoc();
+  // 知らない種類の器具（古い版や別の版の JSON）は、つながる電線ごと外す。描くときに落ちないように
+  const devices = d.devices.filter(Boolean).map(migrateDevice).filter((x) => x.kind in DEVICE_DEFS);
+  const known = new Set(devices.map((x) => x.id));
+  const wires = d.wires.filter((w) => [w.a, w.b].every((ep) => !ep || 'joint' in ep || known.has(ep.device)));
   return {
     ...base,
     ...d,
+    devices,
+    wires,
     version: 1,
     boxes: d.boxes ?? [],
     joints: d.joints ?? [],

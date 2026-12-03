@@ -183,7 +183,7 @@ export function Canvas(props: Props) {
     const item = tool.item;
     if (item.kind === 'device') {
       const def = DEVICE_DEFS[item.device];
-      const device: Device = { id: newId('d'), kind: item.device, label: '', x: p.x, y: p.y, rotation: 0 };
+      const device: Device = { ...item.preset, id: newId('d'), kind: item.device, label: '', x: p.x, y: p.y, rotation: 0 };
       if (item.device === 'block') device.terminals = ['1', '2', '3'];
       if (item.device === 'pilot') device.plMode = 'same';
       if (def.category === '電源') device.label = '';
@@ -590,7 +590,7 @@ export function Canvas(props: Props) {
                 const p = terminalPos(dv, t.id);
                 if (!p) return null;
                 const ep = { device: dv.id, terminal: t.id };
-                const showLabel = DEVICE_DEFS[dv.kind].category !== '電源' && DEVICE_DEFS[dv.kind].category !== '端子台' && !['a', 'b'].includes(t.id) && !dv.kind.startsWith('switch');
+                const showLabel = !DEVICE_DEFS[dv.kind].ownLabels && DEVICE_DEFS[dv.kind].category !== '電源' && !['a', 'b'].includes(t.id) && !dv.kind.startsWith('switch');
                 const lp = labelPos(dv, p);
                 return (
                   <g key={t.id}>
