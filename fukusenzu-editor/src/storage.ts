@@ -2,7 +2,7 @@
 // ファイルは id で区別し、URL の ?doc=<id> でタブ（ウィンドウ）ごとに別のファイルを開く。
 
 import type { Doc } from './model/types.ts';
-import { emptyDoc } from './model/types.ts';
+import { WIRE_STYLES, emptyDoc, lookPatch } from './model/types.ts';
 import { DEVICE_DEFS, migrateDevice } from './model/devices.ts';
 import { migrateSubBlocks } from './model/substitute.ts';
 import { normalizeMixed } from './model/joinRule.ts';
@@ -29,7 +29,10 @@ export function normalizeDoc(raw: unknown): Doc | null {
   const split = migrateSubBlocks(d.devices.filter(Boolean).map(migrateDevice), d.wires);
   const devices = split.devices.filter((x) => x.kind in DEVICE_DEFS);
   const known = new Set(devices.map((x) => x.id));
-  const wires = split.wires.filter((w) => [w.a, w.b].every((ep) => !ep || 'joint' in ep || known.has(ep.device)));
+  const wires = split.wires
+    .filter((w) => [w.a, w.b].every((ep) => !ep || 'joint' in ep || known.has(ep.device)))
+    // 知らない線の形は外す（直線になる）
+    .map(({ style, rounded, ...w }) => ({ ...w, ...lookPatch({ style: (WIRE_STYLES as readonly unknown[]).includes(style) ? style : undefined, rounded: rounded === true }) }));
   return {
     ...base,
     ...d,

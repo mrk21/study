@@ -197,6 +197,15 @@ textarea {
 .wp-add {
   cursor: copy;
 }
+.seg-handle.ns {
+  cursor: ns-resize;
+}
+.seg-handle.ew {
+  cursor: ew-resize;
+}
+.seg-handle:hover {
+  fill: #dbeafe;
+}
 .wp-add:hover circle {
   fill: #dbeafe;
 }

@@ -47,6 +47,19 @@ export type WireColor = (typeof WIRE_COLORS)[number];
 export const WIRE_SIZES = ['1.6', '2.0', '2.6'] as const;
 export type WireSize = (typeof WIRE_SIZES)[number];
 
+/** 電線の線の形。straight＝折れ点を直線で結ぶ、orthogonal＝縦と横の線だけ、curved＝なめらかな曲線 */
+export const WIRE_STYLES = ['straight', 'orthogonal', 'curved'] as const;
+export type WireStyle = (typeof WIRE_STYLES)[number];
+
+/** 線の形を電線に書くときの中身。直線・角丸なしは書かない（省略が既定） */
+export function lookPatch(look?: { style?: WireStyle; rounded?: boolean }): Pick<Wire, 'style' | 'rounded'> {
+  const style = look?.style && look.style !== 'straight' ? look.style : undefined;
+  return {
+    ...(style ? { style } : {}),
+    ...(look?.rounded && style !== 'curved' ? { rounded: true } : {}),
+  };
+}
+
 export type Rotation = 0 | 90 | 180 | 270;
 
 /** パイロットランプの点灯方式：常時点灯、同時点滅、異時点滅 */
@@ -129,8 +142,12 @@ export interface Wire {
   b: Endpoint;
   color: WireColor;
   size: WireSize;
-  /** 折れ点（ワールド座標） */
+  /** 折れ点（ワールド座標）。直角・曲線のときも、ここは必ず通る */
   points: Point[];
+  /** 線の形。省略は直線 */
+  style?: WireStyle;
+  /** 角を丸く（直線・直角のとき） */
+  rounded?: boolean;
 }
 
 /** 単線図に書かれたケーブル。a と b は場所（ボックスの id、器具の id、または "g:グループ名"） */

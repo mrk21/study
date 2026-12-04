@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Box, BreakerPoles, Device, Doc, JoinMethod, MixedRule, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize } from '../model/types.ts';
+import type { Box, BreakerPoles, Device, Doc, JoinMethod, MixedRule, OutletEarth, OutletRating, PilotMode, Rotation, SleeveMark, SleeveSize, WireColor, WireSize, WireStyle } from '../model/types.ts';
 import { SUBSTITUTABLE } from '../model/substitute.ts';
-import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES } from '../model/types.ts';
+import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, lookPatch } from '../model/types.ts';
 import { DEVICE_DEFS, blockTerminalNames, isBreakerKind, terminalDefs } from '../model/devices.ts';
 import { describeSizes } from '../model/sleeve.ts';
 import { applyBoxRule, expectedMethod, METHOD_NAME, otherMethod, ruleText } from '../model/joinRule.ts';
@@ -356,6 +356,8 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
     const w = doc.wires.find((x) => x.id === selection.id);
     if (!w) return null;
     const set = (patch: Partial<typeof w>) => onCommit(updateItem(doc, 'wires', w.id, patch));
+    // 直線・角丸なしは書かない（省略が既定）ので、前の値を消してから書く
+    const setLook = (look: { style?: WireStyle; rounded?: boolean }) => set({ style: undefined, rounded: undefined, ...lookPatch(look) });
     return (
       <div className="panel-body">
         <h4>電線</h4>
@@ -382,15 +384,44 @@ export function PropertyPanel({ doc, selection, onCommit, onDelete, onRotate }: 
             ))}
           </select>
         </label>
+        <div className="row wrap">
+          <label>
+            線の形
+            <select value={w.style ?? 'straight'} onChange={(e) => setLook({ style: e.target.value as WireStyle, rounded: w.rounded })}>
+              <option value="straight">直線</option>
+              <option value="orthogonal">直角</option>
+              <option value="curved">曲線</option>
+            </select>
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={!!w.rounded}
+              disabled={w.style === 'curved'}
+              onChange={(e) => setLook({ style: w.style, rounded: e.target.checked })}
+            />
+            角を丸く
+          </label>
+        </div>
+        <button
+          type="button"
+          onClick={() => onCommit({ ...doc, wires: doc.wires.map(({ style: _s, rounded: _r, ...x }) => ({ ...x, ...lookPatch(w) })) })}
+        >
+          すべての電線をこの線の形にする
+        </button>
         <p className="small muted">
-          折れ点 {w.points.length} 個。図の ＋ をドラッグで追加、□ をドラッグで移動、□ のダブルクリックか右クリックで削除。隣の点と縦か横がそろう近くでは、そろえて止まる。
+          折れ点 {w.points.length} 個。
+          {(w.style ?? 'straight') === 'straight'
+            ? '図の ＋ をドラッグで追加、'
+            : '直角・曲線は、線分のつまみ（または線そのもの）をドラッグで縦横に平行移動。電線のダブルクリックで折れ点を追加、'}
+          □ をドラッグで移動、□ のダブルクリックか右クリックで削除。隣の点と縦か横がそろう近くでは、そろえて止まる。
         </p>
         <div className="row">
           <button type="button" onClick={() => onCommit(orthogonalize(doc, w.id))}>
             L 字に整える
           </button>
           <button type="button" onClick={() => set({ points: [] })}>
-            まっすぐ
+            折れ点を消す
           </button>
         </div>
         <button type="button" onClick={() => set({ a: w.b, b: w.a, points: [...w.points].reverse() })}>

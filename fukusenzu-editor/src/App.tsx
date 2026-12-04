@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Doc, WireColor, WireSize } from './model/types.ts';
-import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, emptyDoc } from './model/types.ts';
+import type { Doc, WireColor, WireSize, WireStyle } from './model/types.ts';
+import { COLOR_NAMES, WIRE_COLORS, WIRE_SIZES, emptyDoc, lookPatch } from './model/types.ts';
 import { checkDoc } from './model/check.ts';
 import type { AiReview } from './model/aiFormat.ts';
 import { sampleNo1 } from './model/sample.ts';
@@ -37,6 +37,27 @@ function initialDoc(): { id: string; doc: Doc; saved: boolean } {
     if (d) return { id: e.id, doc: d, saved: true };
   }
   return { id: newDocId(), doc: sampleNo1(), saved: false };
+}
+
+/** 新しく引く電線の線の形（ツールバーの選択肢）。ブラウザに覚えておく */
+const WIRE_LOOK_KEY = 'fukusenzu-editor:wireLook';
+const WIRE_LOOKS: { value: string; label: string; look: WireLook }[] = [
+  { value: 'straight', label: '直線', look: { style: 'straight', rounded: false } },
+  { value: 'straight-r', label: '直線（角丸）', look: { style: 'straight', rounded: true } },
+  { value: 'orthogonal', label: '直角', look: { style: 'orthogonal', rounded: false } },
+  { value: 'orthogonal-r', label: '直角（角丸）', look: { style: 'orthogonal', rounded: true } },
+  { value: 'curved', label: '曲線', look: { style: 'curved', rounded: false } },
+];
+type WireLook = { style: WireStyle; rounded: boolean };
+const lookValue = (l: WireLook) => `${l.style}${l.rounded && l.style !== 'curved' ? '-r' : ''}`;
+
+function loadWireLook(): WireLook {
+  try {
+    const v = localStorage.getItem(WIRE_LOOK_KEY);
+    return WIRE_LOOKS.find((x) => x.value === v)?.look ?? WIRE_LOOKS[0].look;
+  } catch {
+    return WIRE_LOOKS[0].look;
+  }
 }
 
 function loadSettings(): AiSettings {
@@ -86,6 +107,7 @@ export function App() {
   const [tool, setTool] = useState<Tool>({ mode: 'select' });
   const [wireColor, setWireColor] = useState<WireColor>('black');
   const [wireSize, setWireSize] = useState<WireSize>('1.6');
+  const [wireLook, setWireLook] = useState<WireLook>(loadWireLook);
   const [highlights, setHighlights] = useState<Set<string>>(new Set());
   const [showColorLabels, setShowColorLabels] = useState(false);
   const [fitSignal, setFitSignal] = useState(0);
@@ -220,6 +242,14 @@ export function App() {
       /* 保存できなくても動く */
     }
   }, [settings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WIRE_LOOK_KEY, lookValue(wireLook));
+    } catch {
+      /* 保存できなくても動く */
+    }
+  }, [wireLook]);
 
   useEffect(() => {
     healthApi().then(setHealth);
@@ -412,6 +442,18 @@ export function App() {
               </option>
             ))}
           </select>
+          <select
+            value={lookValue(wireLook)}
+            onChange={(e) => setWireLook(WIRE_LOOKS.find((x) => x.value === e.target.value)?.look ?? WIRE_LOOKS[0].look)}
+            title="新しく引く電線の線の形"
+            aria-label="線の形"
+          >
+            {WIRE_LOOKS.map((x) => (
+              <option key={x.value} value={x.value}>
+                {x.label}
+              </option>
+            ))}
+          </select>
           <label className="check small">
             <input type="checkbox" checked={showColorLabels} onChange={(e) => setShowColorLabels(e.target.checked)} />
             色の文字
@@ -484,6 +526,7 @@ export function App() {
           tool={tool}
           wireColor={wireColor}
           wireSize={wireSize}
+          wireLook={wireLook}
           highlights={highlights}
           showColorLabels={showColorLabels}
           fitSignal={fitSignal}
@@ -545,7 +588,8 @@ export function App() {
           doc={doc}
           settings={settings}
           onLoaded={(d) => {
-            commit(d);
+            // AI が描いた電線も、ツールバーで選んでいる線の形にする
+            commit({ ...d, wires: d.wires.map((w) => (w.style ? w : { ...w, ...lookPatch(wireLook) })) });
             setSelection(null);
             setReview(null);
             setFitSignal((n) => n + 1);

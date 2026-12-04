@@ -1,8 +1,8 @@
 // 複線図データを変える操作（すべて新しい Doc を返す）。
 
-import type { Box, BreakerPoles, Device, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize } from '../model/types.ts';
+import type { Box, BreakerPoles, Device, Doc, Endpoint, Joint, Point, Rotation, Wire, WireColor, WireSize, WireStyle } from '../model/types.ts';
 import { POLE_ORDER, isSubstitute } from '../model/substitute.ts';
-import { isJointEp, newId } from '../model/types.ts';
+import { isJointEp, lookPatch, newId } from '../model/types.ts';
 import { BLOCK_LEFT_SUFFIX, blockLeftId, blockTerminalNames, deviceSize, terminalDefs, terminalPos } from '../model/devices.ts';
 import { recommendSleeve } from '../model/sleeve.ts';
 import type { Selection } from './editorTypes.ts';
@@ -210,11 +210,20 @@ export function rotateDevice(doc: Doc, id: string): Doc {
   };
 }
 
-export function addWire(doc: Doc, a: Endpoint, b: Endpoint, color: WireColor, size: WireSize, points: Point[]): { doc: Doc; id: string } {
+export function addWire(
+  doc: Doc,
+  a: Endpoint,
+  b: Endpoint,
+  color: WireColor,
+  size: WireSize,
+  points: Point[],
+  look?: { style: WireStyle; rounded: boolean },
+): { doc: Doc; id: string } {
   const id = newId('w');
-  const wire: Wire = { id, a, b, color, size, points };
+  const wire: Wire = { id, a, b, color, size, points, ...lookPatch(look) };
   return { doc: { ...doc, wires: [...doc.wires, wire] }, id };
 }
+
 
 export function addJoint(doc: Doc, p: Point, box: Box | undefined): { doc: Doc; joint: Joint } {
   const joint: Joint = { id: newId('j'), x: p.x, y: p.y, method: box?.method ?? 'sleeve' };
