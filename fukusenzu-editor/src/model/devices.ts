@@ -505,13 +505,25 @@ export const is250V = (d: OutletProps) => (d.rating ?? '15A125V').endsWith('250V
 
 /**
  * 埋込コンセントの端子：125V は W・L、250V は X・Y（W↔X、L↔Y が同じ位置）。接地付きなら E。
- * 実物に近い並び：接地なしは左右（正面から見て左が W）。接地付きは W 側に上から L・W、反対側に E
+ * 実物に近い並び：接地なしは左右（正面から見て左が W）。
+ * 接地端子付（ET・EET）は取付枠 2 個分の大きさで、下半分が接地端子（WN1131 など。TAC の令和 8 年 No.9 の解答では
+ * 白が左、黒が右、緑の接地線が下の「アース」の部分につながる）ので、W・L は左右、E は下。
+ * 2 口以上で接地付きのもの（接地ダブルコンセントなど）も縦に長いので、同じく E を下にする（実物の端子の位置は未確認）。
+ * 1 口の接地極付（E）は W 側に上から L・W、反対側に E（TAC の令和 8 年 No.3 の解答）
  */
+/** 接地の端子 E を下に出すか（接地端子付、または 2 口以上の接地付き） */
+export const earthBelow = (d: OutletProps) => {
+  const earth = d.earth ?? 'none';
+  return earth === 'ET' || earth === 'EET' || (earth !== 'none' && (d.ports ?? 1) > 1);
+};
+
 function outletTerminals(device: OutletProps): TerminalDef[] {
   const hv = is250V(device);
   const w: TerminalDef = hv ? { id: 'X', x: -26, y: 0 } : { id: 'W', x: -26, y: 0, pol: 'W' };
   const l: TerminalDef = { id: hv ? 'Y' : 'L', x: 26, y: 0 };
-  if ((device.earth ?? 'none') === 'none') return [w, l];
+  const earth = device.earth ?? 'none';
+  if (earth === 'none') return [w, l];
+  if (earthBelow(device)) return [w, l, { id: 'E', x: 0, y: 30, pol: 'E' }];
   return [
     { ...l, x: -26, y: -8 },
     { ...w, y: 8 },

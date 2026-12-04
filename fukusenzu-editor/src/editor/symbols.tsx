@@ -219,7 +219,20 @@ function bodyFor(device: Device): ReactNode {
       const hv = is250V(device);
       return (
         <>
-          {terms.map((t, i) => line(Math.sign(t.x) * Math.sqrt(16 * 16 - t.y * t.y), t.y, t.x, t.y, `l${i}`))}
+          {terms.map((t, i) =>
+            t.x === 0 ? null : line(Math.sign(t.x) * Math.sqrt(16 * 16 - t.y * t.y), t.y, t.x, t.y, `l${i}`),
+          )}
+          {/* E が下のとき。接地端子付（ET・EET）は実物の下半分が接地端子なので、円の下に接地端子の箱を描き、その下に E を出す */}
+          {terms.some((t) => t.x === 0) &&
+            (device.earth === 'ET' || device.earth === 'EET' ? (
+              <>
+                {line(0, 16, 0, 19, 'e1')}
+                <rect x={-8} y={19} width={16} height={6} rx={1.5} fill={fill} stroke={STROKE} strokeWidth={1.2} />
+                {line(0, 25, 0, 30, 'e2')}
+              </>
+            ) : (
+              line(0, 16, 0, 30, 'e1')
+            ))}
           <circle r={16} fill={fill} stroke={STROKE} strokeWidth={1.6} />
           {hv ? (
             <>

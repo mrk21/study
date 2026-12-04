@@ -713,7 +713,7 @@ function labelPos(device: Device, p: Point): Point {
   const dx = p.x - device.x;
   const dy = p.y - device.y;
   if (Math.abs(dy) >= Math.abs(dx)) return { x: p.x + (dx >= 0 ? 7 : -7), y: p.y + Math.sign(dy) * 7 };
-  // 接地付きコンセントの縦に並んだ端子（上が L、下が W）は、下の端子の名前を下に書く
+  // 接地極付コンセントの縦に並んだ端子（上が L、下が W）は、下の端子の名前を下に書く
   const below = (device.kind === 'outlet' || device.kind === 'outletExposed') && dy > 0;
   return { x: p.x + Math.sign(dx) * 8, y: p.y + (below ? 7 : -7) };
 }
