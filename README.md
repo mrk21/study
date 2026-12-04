@@ -1,1 +1,1 @@
-# study-electrical-circuit
+# study-electricity
