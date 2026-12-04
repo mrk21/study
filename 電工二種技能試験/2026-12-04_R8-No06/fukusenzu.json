@@ -1,0 +1,412 @@
+{
+  "version": 1,
+  "title": "令和8年_公表問題6",
+  "devices": [
+    {
+      "id": "dmx8yas5u4",
+      "kind": "ceilingSq",
+      "label": "イ",
+      "x": 90,
+      "y": 60,
+      "rotation": 0
+    },
+    {
+      "id": "dmx8yatvx5",
+      "kind": "ceilingSq",
+      "label": "イ",
+      "x": 350,
+      "y": 60,
+      "rotation": 0
+    },
+    {
+      "id": "dmx8yb3pv8",
+      "kind": "switch3",
+      "label": "イ",
+      "x": 340,
+      "y": 540,
+      "rotation": 180
+    },
+    {
+      "id": "dmx8yb80v9",
+      "kind": "switch3",
+      "label": "イ",
+      "x": 690,
+      "y": 540,
+      "rotation": 0
+    },
+    {
+      "id": "dmx8ybog4a",
+      "kind": "source100",
+      "label": "",
+      "x": 960,
+      "y": 260,
+      "rotation": 0
+    },
+    {
+      "id": "dmx8yci7lb",
+      "kind": "outletExposed",
+      "label": "",
+      "x": 700,
+      "y": 60,
+      "rotation": 0
+    }
+  ],
+  "boxes": [
+    {
+      "id": "bmx8yawdp6",
+      "kind": "joint",
+      "label": "A",
+      "x": 350,
+      "y": 250,
+      "size": 85,
+      "method": "connector"
+    },
+    {
+      "id": "bmx8yaylx7",
+      "kind": "joint",
+      "label": "B",
+      "x": 690,
+      "y": 250,
+      "size": 85,
+      "method": "sleeve"
+    }
+  ],
+  "joints": [
+    {
+      "id": "jmx8yd2q4c",
+      "x": 690,
+      "y": 250,
+      "method": "sleeve",
+      "box": "bmx8yaylx7",
+      "sleeve": "小",
+      "mark": "小"
+    },
+    {
+      "id": "jmx8ydk0mf",
+      "x": 340,
+      "y": 250,
+      "method": "connector",
+      "box": "bmx8yawdp6"
+    },
+    {
+      "id": "jmx8yeilej",
+      "x": 730,
+      "y": 270,
+      "method": "sleeve",
+      "box": "bmx8yaylx7",
+      "sleeve": "小",
+      "mark": "小"
+    },
+    {
+      "id": "jmx8yhtdmr",
+      "x": 300,
+      "y": 270,
+      "method": "connector",
+      "box": "bmx8yawdp6"
+    },
+    {
+      "id": "jmx8yjrljv",
+      "x": 375,
+      "y": 270,
+      "method": "connector",
+      "box": "bmx8yawdp6"
+    },
+    {
+      "id": "jmx8yjykkx",
+      "x": 660,
+      "y": 270,
+      "method": "sleeve",
+      "box": "bmx8yaylx7",
+      "sleeve": "小",
+      "mark": "○"
+    },
+    {
+      "id": "jmx8yk5mq10",
+      "x": 385,
+      "y": 285,
+      "method": "connector",
+      "box": "bmx8yawdp6"
+    },
+    {
+      "id": "jmx8yk84b12",
+      "x": 645,
+      "y": 285,
+      "method": "sleeve",
+      "box": "bmx8yaylx7",
+      "sleeve": "小",
+      "mark": "○"
+    }
+  ],
+  "wires": [
+    {
+      "id": "wmx8yd7mye",
+      "a": {
+        "joint": "jmx8yd2q4c"
+      },
+      "b": {
+        "device": "dmx8yci7lb",
+        "terminal": "W"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8ydk0mg",
+      "a": {
+        "joint": "jmx8yd2q4c"
+      },
+      "b": {
+        "joint": "jmx8ydk0mf"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8ydx5yh",
+      "a": {
+        "joint": "jmx8ydk0mf"
+      },
+      "b": {
+        "device": "dmx8yatvx5",
+        "terminal": "W"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8ydz11i",
+      "a": {
+        "joint": "jmx8ydk0mf"
+      },
+      "b": {
+        "device": "dmx8yas5u4",
+        "terminal": "W"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yekgll",
+      "a": {
+        "joint": "jmx8yeilej"
+      },
+      "b": {
+        "device": "dmx8yb80v9",
+        "terminal": "0"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yhtdms",
+      "a": {
+        "device": "dmx8yb3pv8",
+        "terminal": "0"
+      },
+      "b": {
+        "joint": "jmx8yhtdmr"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yhwl1t",
+      "a": {
+        "joint": "jmx8yhtdmr"
+      },
+      "b": {
+        "device": "dmx8yatvx5",
+        "terminal": "L"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yhypxu",
+      "a": {
+        "joint": "jmx8yhtdmr"
+      },
+      "b": {
+        "device": "dmx8yas5u4",
+        "terminal": "L"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yjrljw",
+      "a": {
+        "device": "dmx8yb3pv8",
+        "terminal": "1"
+      },
+      "b": {
+        "joint": "jmx8yjrljv"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yjykky",
+      "a": {
+        "joint": "jmx8yjrljv"
+      },
+      "b": {
+        "joint": "jmx8yjykkx"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8yk0oyz",
+      "a": {
+        "joint": "jmx8yjykkx"
+      },
+      "b": {
+        "device": "dmx8yb80v9",
+        "terminal": "3"
+      },
+      "color": "white",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8yk84b13",
+      "a": {
+        "joint": "jmx8yk5mq10"
+      },
+      "b": {
+        "joint": "jmx8yk84b12"
+      },
+      "color": "red",
+      "size": "1.6",
+      "points": [
+        {
+          "x": 415,
+          "y": 285
+        }
+      ],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8ykmfj14",
+      "a": {
+        "device": "dmx8yb3pv8",
+        "terminal": "3"
+      },
+      "b": {
+        "joint": "jmx8yk5mq10"
+      },
+      "color": "red",
+      "size": "1.6",
+      "points": [
+        {
+          "x": 385,
+          "y": 548
+        }
+      ],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8ykpes15",
+      "a": {
+        "joint": "jmx8yk84b12"
+      },
+      "b": {
+        "device": "dmx8yb80v9",
+        "terminal": "1"
+      },
+      "color": "red",
+      "size": "1.6",
+      "points": [],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8ym51r16",
+      "a": {
+        "joint": "jmx8yeilej"
+      },
+      "b": {
+        "device": "dmx8yci7lb",
+        "terminal": "L"
+      },
+      "color": "black",
+      "size": "1.6",
+      "points": [
+        {
+          "x": 712,
+          "y": 270
+        }
+      ],
+      "style": "orthogonal",
+      "rounded": true
+    },
+    {
+      "id": "wmx8ynfp417",
+      "a": {
+        "joint": "jmx8yd2q4c"
+      },
+      "b": {
+        "device": "dmx8ybog4a",
+        "terminal": "N"
+      },
+      "color": "white",
+      "size": "2.0",
+      "points": [],
+      "style": "orthogonal"
+    },
+    {
+      "id": "wmx8ynk8218",
+      "a": {
+        "joint": "jmx8yeilej"
+      },
+      "b": {
+        "device": "dmx8ybog4a",
+        "terminal": "L"
+      },
+      "color": "black",
+      "size": "2.0",
+      "points": [
+        {
+          "x": 1000,
+          "y": 275
+        }
+      ],
+      "style": "orthogonal"
+    }
+  ],
+  "cables": [],
+  "regions": [],
+  "conditions": "",
+  "reference": [],
+  "links": []
+}
