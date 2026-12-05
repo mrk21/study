@@ -4,7 +4,7 @@
 
 import type { PointerEvent as RPointerEvent, RefObject } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Box, Device, Doc, Endpoint, Point, WireColor, WireSize, WireStyle } from '../model/types.ts';
+import type { Box, Device, Doc, Endpoint, Point, Wire, WireColor, WireSize, WireStyle } from '../model/types.ts';
 import { DEVICE_DEFS, terminalDefs, terminalPos } from '../model/devices.ts';
 import { newId, sameEp } from '../model/types.ts';
 import type { Selection, Tool } from './editorTypes.ts';
@@ -12,6 +12,8 @@ import { DeviceBody, FONT, WIRE_STYLE, deviceBounds } from './symbols.tsx';
 import { addJoint, addWire, boxAt, contentBounds, epPos, snap, snapP, stackSnap } from './docOps.ts';
 import { ruleShort } from '../model/joinRule.ts';
 import { alongMid, isHorizontal, moveSegment, nearestLeg, nearestOn, outDir, polyLength, routeOf, shapeOf, wireShape } from './wireGeom.ts';
+import type { Hit } from './pick.ts';
+import { hitAttr, hitsFromElements, nextHit, sameHit } from './pick.ts';
 
 interface Props {
   doc: Doc;
@@ -54,7 +56,27 @@ interface Draft {
   points: Point[];
 }
 
+/**
+ * 選択モードで押したときの記録。hits：押した所にあるもの（手前から順）、prevSel：押す前の選択、
+ * seqSel：続けて押した（ダブルクリックになりうる）ときの、最初に押す前の選択
+ */
+interface Press {
+  cx: number;
+  cy: number;
+  t: number;
+  hits: Hit[];
+  prevSel: Selection;
+  seqSel: Selection;
+}
+
+/** 続けて押したとみなす間隔（ミリ秒）と距離（画面の px） */
+const SEQ_MS = 500;
+const CLICK_PX = 4;
+
 const COLOR_LABEL: Record<WireColor, string> = { black: '黒', white: '白', red: '赤', green: '緑', any: '' };
+
+/** 道筋（角の並び）を線分の並びにする */
+const segmentsOf = (route: Point[]) => route.slice(0, -1).map((q, k) => [q, route[k + 1]]);
 
 export function Canvas(props: Props) {
   const { doc, selection, tool, highlights, svgRef } = props;
@@ -67,6 +89,9 @@ export function Canvas(props: Props) {
   // 折れ点のダブルクリックは自前で数える。押した時点で svg がポインタを捕まえるので、
   // dblclick イベントは折れ点ではなく svg に届く。
   const lastTapRef = useRef<{ wireId: string; index: number; t: number } | null>(null);
+  const pressRef = useRef<Press | null>(null);
+  // 重なった所をクリックしたとき：選んだものが、重なりの何番目か（key は選んだもの）
+  const [stack, setStack] = useState<{ key: string; i: number; n: number } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -222,6 +247,30 @@ export function Canvas(props: Props) {
     capture(e);
   };
 
+  /** 押した所にあるものを数えておく（重なったものを順に選ぶため）。各要素の onPointerDown より先に呼ばれる */
+  const onPointerDownCapture = (e: RPointerEvent) => {
+    const last = pressRef.current;
+    pressRef.current = null;
+    if (e.button !== 0 || tool.mode !== 'select') return;
+    const hits = hitsFromElements(document.elementsFromPoint(e.clientX, e.clientY));
+    const now = performance.now();
+    const seq = last && now - last.t < SEQ_MS && Math.hypot(e.clientX - last.cx, e.clientY - last.cy) < CLICK_PX * 2;
+    pressRef.current = { cx: e.clientX, cy: e.clientY, t: now, hits, prevSel: selection, seqSel: seq ? last.seqSel : selection };
+  };
+
+  /** 動かさずに離した：前に選んでいたものが重なりの中にあれば、その 1 つ後ろを選ぶ */
+  const cyclePick = (press: Press) => {
+    const { hits } = press;
+    if (hits.length < 2) {
+      setStack(null);
+      return;
+    }
+    const next = nextHit(hits, press.prevSel);
+    if (next) props.onSelect(next);
+    const now = next ?? hits[0];
+    setStack({ key: hitAttr(now), i: hits.indexOf(now), n: hits.length });
+  };
+
   const onPointerDownBg = (e: RPointerEvent) => {
     if (e.button === 2) {
       setDraft(null);
@@ -307,8 +356,18 @@ export function Canvas(props: Props) {
     }
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: RPointerEvent) => {
     const d = dragRef.current;
+    const press = pressRef.current;
+    if (press && !d?.moved && Math.hypot(e.clientX - press.cx, e.clientY - press.cy) < CLICK_PX) {
+      endDrag(d);
+      cyclePick(press);
+      return;
+    }
+    endDrag(d);
+  };
+
+  const endDrag = (d: Drag | null) => {
     dragRef.current = null;
     if (!d) return;
     if (d.t === 'pan') {
@@ -387,8 +446,38 @@ export function Canvas(props: Props) {
     capture(e);
   };
 
-  const onDoubleClickWire = (e: React.MouseEvent, wireId: string) => {
+  /**
+   * 電線を押したとき。選んである電線がここにあれば（手前にほかの電線が重なっていても）そちらを優先して、
+   * 直角・曲線ならその線分をつかむ。そうでなければ、押した電線（いちばん手前）を選ぶ
+   */
+  const pressWire = (e: RPointerEvent, wireId: string) => {
+    if (tool.mode !== 'select') return; // 背景のクリックとして扱う
     e.stopPropagation();
+    const held =
+      selection?.type === 'wire' && (selection.id === wireId || pressRef.current?.hits.some((h) => sameHit(h, selection)))
+        ? selection.id
+        : undefined;
+    if (!held) {
+      props.onSelect({ type: 'wire', id: wireId });
+      return;
+    }
+    const w = doc.wires.find((x) => x.id === held);
+    const shape = w && wireShape(doc, w);
+    if (!w || !shape || (w.style ?? 'straight') === 'straight') return;
+    const route = routeOf(shape);
+    if (route.length < 2) return;
+    startSegmentDrag(e, held, route, nearestLeg(segmentsOf(route), toWorld(e)));
+  };
+
+  /**
+   * 電線のダブルクリックで折れ点を足す。直角・曲線の線分をつかむと svg がポインタを捕まえるので、
+   * dblclick は svg で受ける。足す電線は、ダブルクリックを始める前に選んでいた電線がそこにあればそれ、なければいちばん手前の電線
+   */
+  const onDoubleClick = (e: React.MouseEvent) => {
+    const press = pressRef.current;
+    if (!press || press.hits[0]?.type !== 'wire') return;
+    const sel = press.seqSel;
+    const wireId = sel?.type === 'wire' && press.hits.some((h) => sameHit(h, sel)) ? sel.id : press.hits[0].id;
     const w = doc.wires.find((x) => x.id === wireId);
     const shape = w && wireShape(doc, w);
     if (!w || !shape) return;
@@ -397,6 +486,8 @@ export function Canvas(props: Props) {
     const points = [...w.points];
     points.splice(best, 0, p);
     props.onCommit({ ...doc, wires: doc.wires.map((x) => (x.id === wireId ? { ...x, points } : x)) });
+    props.onSelect({ type: 'wire', id: wireId });
+    setStack(null);
   };
 
   // ---------------------------------------------------------------- 描画
@@ -419,6 +510,88 @@ export function Canvas(props: Props) {
   const wireMode = tool.mode === 'wire';
   const viewBox = `${view.x} ${view.y} ${size.w / view.scale} ${size.h / view.scale}`;
   const draftFrom = draft ? epPos(doc, draft.from) : undefined;
+  const selWire = (() => {
+    if (selection?.type !== 'wire') return undefined;
+    const w = doc.wires.find((x) => x.id === selection.id);
+    const shape = w && wireShape(doc, w);
+    return w && shape ? { w, shape } : undefined;
+  })();
+
+  const wireStrokes = (w: Wire, d: string) => {
+    const st = WIRE_STYLE[w.color];
+    return (
+      <>
+        {st.outline && <path d={d} fill="none" stroke={st.outline} strokeWidth={4.2} strokeLinejoin="round" />}
+        <path d={d} fill="none" stroke={st.stroke} strokeWidth={w.size === '1.6' ? 2 : 2.8} strokeLinejoin="round" />
+      </>
+    );
+  };
+
+  // 直角・曲線は、線分をつかんで縦横に動かす（draw.io と同じ）。直線は ＋ で折れ点を足す
+  const wireHandles = (w: Wire, shape: NonNullable<ReturnType<typeof wireShape>>) => {
+    const routed = (w.style ?? 'straight') !== 'straight';
+    const route = routed ? routeOf(shape) : [];
+    return (
+      <g>
+        {!wireMode &&
+          routed &&
+          route.slice(0, -1).map((p, k) => {
+            const q = route[k + 1];
+            if (Math.hypot(q.x - p.x, q.y - p.y) < 16) return null; // 短い線分には出さない
+            const horiz = isHorizontal(route, k);
+            const mm = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+            // 曲線は角を通らないので、線の上のいちばん近い点に出す
+            const m = w.style === 'curved' ? nearestOn(shape.line, mm) : mm;
+            return (
+              <rect
+                key={`seg${k}`}
+                className={`ui seg-handle ${horiz ? 'ns' : 'ew'}`}
+                x={m.x - (horiz ? 6 : 3)}
+                y={m.y - (horiz ? 3 : 6)}
+                width={horiz ? 12 : 6}
+                height={horiz ? 6 : 12}
+                rx={2}
+                fill="#fff"
+                stroke="#2563eb"
+                strokeWidth={1.3}
+                onPointerDown={(e) => startSegmentDrag(e, w.id, route, k)}
+              >
+                <title>{horiz ? 'ドラッグで上下に動かす' : 'ドラッグで左右に動かす'}</title>
+              </rect>
+            );
+          })}
+        {!wireMode &&
+          !routed &&
+          shape.legs.map((leg, i) => {
+            if (polyLength(leg) < 24) return null; // 短い線分には出さない
+            const m = alongMid(leg);
+            return (
+              <g key={`add${i}`} className="ui wp-add" onPointerDown={(e) => startInsert(e, w.id, i, m)}>
+                <circle cx={m.x} cy={m.y} r={5.5} fill="#fff" stroke="#2563eb" strokeWidth={1.2} />
+                <path d={`M ${m.x - 3} ${m.y} H ${m.x + 3} M ${m.x} ${m.y - 3} V ${m.y + 3}`} stroke="#2563eb" strokeWidth={1.3} />
+                <title>ドラッグで折れ点を足す</title>
+              </g>
+            );
+          })}
+        {w.points.map((p, i) => (
+          <rect
+            key={i}
+            className="ui waypoint"
+            x={p.x - 4}
+            y={p.y - 4}
+            width={8}
+            height={8}
+            fill="#fff"
+            stroke="#2563eb"
+            strokeWidth={1.5}
+            onPointerDown={(e) => startWaypointDrag(e, w.id, i, p)}
+          >
+            <title>ドラッグで動かす。ダブルクリックか右クリックで消す</title>
+          </rect>
+        ))}
+      </g>
+    );
+  };
 
   return (
     <div ref={wrapRef} className={`canvas-wrap mode-${tool.mode}`}>
@@ -427,9 +600,11 @@ export function Canvas(props: Props) {
         width={size.w}
         height={size.h}
         viewBox={viewBox}
+        onPointerDownCapture={onPointerDownCapture}
         onPointerDown={onPointerDownBg}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onDoubleClick={onDoubleClick}
         onContextMenu={(e) => e.preventDefault()}
       >
         <defs>
@@ -503,111 +678,43 @@ export function Canvas(props: Props) {
           </g>
         ))}
 
-        {/* 電線 */}
+        {/* 電線（後から引いたものほど手前） */}
         {doc.wires.map((w) => {
           const shape = wireShape(doc, w);
           if (!shape) return null;
           const d = shape.d;
-          const st = WIRE_STYLE[w.color];
-          const sel = isSel('wire', w.id);
-          const hl = highlights.has(w.id);
           const mid = alongMid(shape.line);
-          // 直角・曲線は、線分をつかんで縦横に動かす（draw.io と同じ）。直線は ＋ で折れ点を足す
-          const routed = (w.style ?? 'straight') !== 'straight';
-          const route = routed ? routeOf(shape) : [];
           return (
             <g key={w.id}>
-              {(sel || hl) && (
-                <path className="ui" d={d} fill="none" stroke={sel ? 'rgba(37,99,235,0.35)' : 'rgba(249,115,22,0.5)'} strokeWidth={9} strokeLinejoin="round" />
+              {highlights.has(w.id) && !isSel('wire', w.id) && (
+                <path className="ui" d={d} fill="none" stroke="rgba(249,115,22,0.5)" strokeWidth={9} strokeLinejoin="round" />
               )}
-              {st.outline && <path d={d} fill="none" stroke={st.outline} strokeWidth={4.2} strokeLinejoin="round" />}
-              <path d={d} fill="none" stroke={st.stroke} strokeWidth={w.size === '1.6' ? 2 : 2.8} strokeLinejoin="round" />
+              {wireStrokes(w, d)}
               {props.showColorLabels && COLOR_LABEL[w.color] && (
-                <text x={mid.x + 4} y={mid.y - 4} fontSize={10} fontFamily={FONT} fill="#333">
+                <text x={mid.x + 4} y={mid.y - 4} fontSize={10} fontFamily={FONT} fill="#333" pointerEvents="none">
                   {COLOR_LABEL[w.color]}
                 </text>
               )}
               <path
                 className="ui hit-stroke"
+                data-hit={hitAttr({ type: 'wire', id: w.id })}
                 d={d}
                 fill="none"
                 stroke="transparent"
                 strokeWidth={10}
-                onPointerDown={(e) => {
-                  if (wireMode || tool.mode === 'place') return;
-                  e.stopPropagation();
-                  if (sel && routed && route.length > 1) {
-                    // 選んである直角・曲線の電線は、線をつかむとその線分が動く
-                    const p = toWorld(e);
-                    startSegmentDrag(e, w.id, route, nearestLeg(route.slice(0, -1).map((q, k) => [q, route[k + 1]]), p));
-                    return;
-                  }
-                  props.onSelect({ type: 'wire', id: w.id });
-                }}
-                onDoubleClick={(e) => onDoubleClickWire(e, w.id)}
+                onPointerDown={(e) => pressWire(e, w.id)}
               />
-              {sel &&
-                !wireMode &&
-                routed &&
-                route.slice(0, -1).map((p, k) => {
-                  const q = route[k + 1];
-                  if (Math.hypot(q.x - p.x, q.y - p.y) < 16) return null; // 短い線分には出さない
-                  const horiz = isHorizontal(route, k);
-                  const mm = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
-                  // 曲線は角を通らないので、線の上のいちばん近い点に出す
-                  const m = w.style === 'curved' ? nearestOn(shape.line, mm) : mm;
-                  return (
-                    <rect
-                      key={`seg${k}`}
-                      className={`ui seg-handle ${horiz ? 'ns' : 'ew'}`}
-                      x={m.x - (horiz ? 6 : 3)}
-                      y={m.y - (horiz ? 3 : 6)}
-                      width={horiz ? 12 : 6}
-                      height={horiz ? 6 : 12}
-                      rx={2}
-                      fill="#fff"
-                      stroke="#2563eb"
-                      strokeWidth={1.3}
-                      onPointerDown={(e) => startSegmentDrag(e, w.id, route, k)}
-                    >
-                      <title>{horiz ? 'ドラッグで上下に動かす' : 'ドラッグで左右に動かす'}</title>
-                    </rect>
-                  );
-                })}
-              {sel &&
-                !wireMode &&
-                !routed &&
-                shape.legs.map((leg, i) => {
-                  if (polyLength(leg) < 24) return null; // 短い線分には出さない
-                  const m = alongMid(leg);
-                  return (
-                    <g key={`add${i}`} className="ui wp-add" onPointerDown={(e) => startInsert(e, w.id, i, m)}>
-                      <circle cx={m.x} cy={m.y} r={5.5} fill="#fff" stroke="#2563eb" strokeWidth={1.2} />
-                      <path d={`M ${m.x - 3} ${m.y} H ${m.x + 3} M ${m.x} ${m.y - 3} V ${m.y + 3}`} stroke="#2563eb" strokeWidth={1.3} />
-                      <title>ドラッグで折れ点を足す</title>
-                    </g>
-                  );
-                })}
-              {sel &&
-                w.points.map((p, i) => (
-                  <rect
-                    key={i}
-                    className="ui waypoint"
-                    x={p.x - 4}
-                    y={p.y - 4}
-                    width={8}
-                    height={8}
-                    fill="#fff"
-                    stroke="#2563eb"
-                    strokeWidth={1.5}
-                    onPointerDown={(e) => startWaypointDrag(e, w.id, i, p)}
-                  >
-                    <title>ドラッグで動かす。ダブルクリックか右クリックで消す</title>
-                  </rect>
-                ))}
             </g>
           );
         })}
+
+        {/* 選んでいる電線は、ほかの電線と重なっていても見えるように、いちばん手前に描き直す（書き出しには入れない） */}
+        {selWire && (
+          <g className="ui" pointerEvents="none">
+            <path d={selWire.shape.d} fill="none" stroke="rgba(37,99,235,0.35)" strokeWidth={9} strokeLinejoin="round" />
+            {wireStrokes(selWire.w, selWire.shape.d)}
+          </g>
+        )}
 
         {/* 器具 */}
         {doc.devices.map((dv) => {
@@ -630,6 +737,7 @@ export function Canvas(props: Props) {
                 />
               )}
               <g
+                data-hit={hitAttr({ type: 'device', id: dv.id })}
                 onPointerDown={(e) => {
                   if (tool.mode === 'place') return;
                   startMove(e, 'device', dv.id, { x: dv.x, y: dv.y });
@@ -659,6 +767,7 @@ export function Canvas(props: Props) {
                     )}
                     <circle
                       className={`ui term-hit${draft && sameEp(draft.from, ep) ? ' active' : ''}`}
+                      data-hit={hitAttr({ type: 'device', id: dv.id })}
                       cx={p.x}
                       cy={p.y}
                       r={7}
@@ -704,6 +813,7 @@ export function Canvas(props: Props) {
               )}
               <circle
                 className="ui term-hit"
+                data-hit={hitAttr({ type: 'joint', id: j.id })}
                 cx={j.x}
                 cy={j.y}
                 r={8}
@@ -720,6 +830,9 @@ export function Canvas(props: Props) {
             </g>
           );
         })}
+
+        {/* 選んでいる電線のつまみ。器具や接続点より手前に置いて、いつでもつかめるようにする */}
+        {selWire && wireHandles(selWire.w, selWire.shape)}
 
         {/* 描きかけの電線 */}
         {draft && draftFrom && (
@@ -741,6 +854,9 @@ export function Canvas(props: Props) {
         <span>{Math.round(view.scale * 100)}%</span>
         {wireMode && <span className="hint">{draft ? 'つなぐ先の端子・接続点をクリック（ボックスの中なら接続点を作る、外なら折れ点）。Esc で取り消し' : '端子か接続点をクリックして配線を始める（ボックスの中の空きをクリックすると接続点を作る）'}</span>}
         {tool.mode === 'place' && <span className="hint">置く場所をクリック</span>}
+        {tool.mode === 'select' && stack && selection && stack.key === hitAttr(selection) && (
+          <span className="hint">{`ここには ${stack.n} 個重なっています（いま手前から ${stack.i + 1} 番目）。同じ所をもう一度クリックすると、後ろのものを選びます`}</span>
+        )}
       </div>
     </div>
   );
